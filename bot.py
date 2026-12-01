@@ -3,6 +3,9 @@ import os
 import re
 import logging
 import random
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 from telegram import Update
 from telegram.ext import (
     Application,
@@ -16,6 +19,7 @@ from telegram.ext import (
 # ==============================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+PORT = int(os.getenv("PORT", "10000"))
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -23,6 +27,36 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger(__name__)
+
+# ==============================
+# RENDER HEALTH SERVER
+# ==============================
+
+class HealthHandler(BaseHTTPRequestHandler):
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"98Pay Bot Running")
+
+    def log_message(self, format, *args):
+        return
+
+
+def start_health_server():
+    server = ThreadingHTTPServer(
+        ("0.0.0.0", PORT),
+        HealthHandler
+    )
+
+    threading.Thread(
+        target=server.serve_forever,
+        daemon=True
+    ).start()
+
+    logger.info("Health server running on port %s", PORT)
+
 
 # ==============================
 # SELL REPLIES
@@ -75,12 +109,16 @@ WITHDRAW_PATTERNS = [
     r"\bpaisa\s*nahi\s*mila\b",
 ]
 
+
 def matches_patterns(message, patterns):
-    return any(re.search(pattern, message) for pattern in patterns)
+    return any(
+        re.search(pattern, message)
+        for pattern in patterns
+    )
 
 
 # ==============================
-# MAIN MESSAGE HANDLER
+# MESSAGE HANDLER
 # ==============================
 
 async def handle_message(
@@ -129,7 +167,11 @@ async def handle_message(
 def main():
 
     if not BOT_TOKEN:
-        raise ValueError("BOT_TOKEN environment variable is missing.")
+        raise ValueError(
+            "BOT_TOKEN environment variable is missing."
+        )
+
+    start_health_server()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
