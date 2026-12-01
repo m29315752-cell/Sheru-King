@@ -1,12 +1,17 @@
 
 import os
 import re
+import html
 import logging
 import random
+import asyncio
 import threading
+import requests
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from telegram import Update
+from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
     MessageHandler,
@@ -14,12 +19,18 @@ from telegram.ext import (
     filters,
 )
 
-# ==============================
-# CONFIGURATION
-# ==============================
+# ==================================================
+# 98PAY BOT - CONFIGURATION
+# ==================================================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+OCR_API_KEY = os.getenv("OCR_API_KEY")
+
 PORT = int(os.getenv("PORT", "10000"))
+
+WORKING_GROUP_ID = -1003745385592
+
+OCR_API_URL = "https://api.ocr.space/parse/image"
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -29,9 +40,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ==============================
+# ==================================================
 # RENDER HEALTH SERVER
-# ==============================
+# ==================================================
 
 class HealthHandler(BaseHTTPRequestHandler):
 
@@ -46,6 +57,7 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 
 def start_health_server():
+
     server = ThreadingHTTPServer(
         ("0.0.0.0", PORT),
         HealthHandler
@@ -59,9 +71,9 @@ def start_health_server():
     logger.info("Health server running on port %s", PORT)
 
 
-# ==============================
+# ==================================================
 # SELL REPLIES
-# ==============================
+# ==================================================
 
 SELL_REPLIES = [
     "Dear, please try rebinding your UPI tool to resolve the selling issue.",
@@ -72,9 +84,9 @@ SELL_REPLIES = [
 ]
 
 
-# ==============================
+# ==================================================
 # WITHDRAW REPLIES
-# ==============================
+# ==================================================
 
 WITHDRAW_REPLIES = [
     "Dear, please check your linked bank account and try again.",
@@ -85,9 +97,9 @@ WITHDRAW_REPLIES = [
 ]
 
 
-# ==============================
+# ==================================================
 # PAYING REPLIES
-# ==============================
+# ==================================================
 
 PAYING_REPLIES = [
     "Don't worry, it may take some time. Please wait for system processing.",
@@ -149,9 +161,9 @@ PAYING_REPLIES = [
 ]
 
 
-# ==============================
+# ==================================================
 # KEYWORD DETECTION
-# ==============================
+# ==================================================
 
 SELL_PATTERNS = [
     r"\bsell\b",
@@ -192,9 +204,9 @@ def matches_patterns(message, patterns):
     )
 
 
-# ==============================
+# ==================================================
 # ADMIN & OWNER PROTECTION
-# ==============================
+# ==================================================
 
 async def is_admin_or_owner(update, context):
 
@@ -205,11 +217,9 @@ async def is_admin_or_owner(update, context):
     if not chat or not user:
         return False
 
-    # Only group and supergroup admin checks
     if chat.type not in ("group", "supergroup"):
         return False
 
-    # Anonymous admin messages
     if message and message.sender_chat:
         return True
 
@@ -224,20 +234,351 @@ async def is_admin_or_owner(update, context):
         }
 
         if user.id in admin_ids:
-            logger.info("Admin/owner message ignored: %s", user.id)
             return True
 
         return False
 
     except Exception:
-        logger.exception("Admin verification failed. Message ignored.")
-        # Fail closed: never reply if admin status cannot be verified.
+        logger.exception("Admin verification failed.")
         return True
 
 
-# ==============================
-# MAIN MESSAGE HANDLER
-# ==============================
+# ==================================================
+# FAILURE SCREENSHOT - IDENTIFIER DETECTION
+# ==================================================
+
+UID_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z0-9]{8}(?![A-Za-z0-9])"
+)
+
+ORDER_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z0-9]{24}(?![A-Za-z0-9])"
+)
+
+
+def valid_identifier(value):
+
+    return (
+        any(c.isdigit() for c in value)
+        and any(c.islower() for c in value)
+        and any(c.isupper() for c in value)
+        and value.isalnum()
+    )
+
+
+def extract_identifiers(text):
+
+    uids = []
+    orders = []
+
+    for value in UID_PATTERN.findall(text):
+
+        if valid_identifier(value) and value not in uids:
+            uids.append(value)
+
+    for value in ORDER_PATTERN.findall(text):
+
+        if valid_identifier(value) and value not in orders:
+            orders.append(value)
+
+    return (
+        ", ".join(uids) if uids else "Not Found",
+        ", ".join(orders) if orders else "Not Found"
+    )
+
+
+# ==================================================
+# AMOUNT EXTRACTION
+# ==================================================
+
+def extract_amount(text):
+
+    patterns = [
+        r"(?:amount|amt|paid|total)\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+        r"(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+    ]
+
+    for pattern in patterns:
+
+        match = re.search(
+            pattern,
+            text,
+            re.IGNORECASE
+        )
+
+        if match:
+            return match.group(1)
+
+    return "Not Found"
+
+
+# ==================================================
+# OCR.SPACE IMAGE RECOGNITION
+# ==================================================
+
+def run_ocr(image_bytes):
+
+    if not OCR_API_KEY:
+        raise ValueError("OCR_API_KEY is missing.")
+
+    response = requests.post(
+        OCR_API_URL,
+        data={
+            "apikey": OCR_API_KEY,
+            "language": "eng",
+            "isOverlayRequired": False,
+            "OCREngine": 2,
+            "scale": True,
+        },
+        files={
+            "file": (
+                "failure.jpg",
+                image_bytes,
+                "image/jpeg"
+            )
+        },
+        timeout=60
+    )
+
+    response.raise_for_status()
+
+    result = response.json()
+
+    if result.get("IsErroredOnProcessing"):
+        raise ValueError(
+            str(result.get("ErrorMessage", "OCR processing failed"))
+        )
+
+    parsed_results = result.get("ParsedResults", [])
+
+    if not parsed_results:
+        return ""
+
+    return "\n".join(
+        item.get("ParsedText", "")
+        for item in parsed_results
+    )
+
+
+# ==================================================
+# FAILURE CASE TRACKING
+# ==================================================
+
+# Maps forwarded Working Group message IDs to original cases.
+# This is in-memory storage and resets if Render restarts.
+
+PENDING_FAILURES = {}
+
+
+# ==================================================
+# FAILURE SCREENSHOT HANDLER
+# ==================================================
+
+async def handle_failure_screenshot(update, context):
+
+    message = update.message
+
+    if not message:
+        return
+
+    chat = update.effective_chat
+
+    if not chat:
+        return
+
+    # Working Group is only for forwarding and staff replies.
+    if chat.id == WORKING_GROUP_ID:
+        return
+
+    if chat.type not in ("group", "supergroup"):
+        return
+
+    if await is_admin_or_owner(update, context):
+        return
+
+    if not message.photo:
+        return
+
+    user = update.effective_user
+
+    if not user:
+        return
+
+    # Download original screenshot.
+    try:
+        photo = message.photo[-1]
+
+        telegram_file = await context.bot.get_file(
+            photo.file_id
+        )
+
+        image_bytes = await telegram_file.download_as_bytearray()
+
+    except Exception:
+        logger.exception("Screenshot download failed.")
+        return
+
+    # OCR processing.
+    try:
+        ocr_text = await asyncio.to_thread(
+            run_ocr,
+            bytes(image_bytes)
+        )
+
+    except Exception:
+        logger.exception("OCR processing failed.")
+
+        await message.reply_text(
+            "Sorry, screenshot reading failed. Please try again."
+        )
+        return
+
+    combined_text = (
+        (message.caption or "")
+        + "\n"
+        + ocr_text
+    )
+
+    # Only process screenshots containing failure status.
+    if not re.search(
+        r"\b(failure|failed|fail)\b",
+        combined_text,
+        re.IGNORECASE
+    ):
+        logger.info("Screenshot is not identified as FAILURE.")
+        return
+
+    uid, order_number = extract_identifiers(combined_text)
+
+    amount = extract_amount(ocr_text)
+
+    # Require at least one valid identifier.
+    if uid == "Not Found" and order_number == "Not Found":
+
+        await message.reply_text(
+            "Please Share Your 98pay Uid Or 98pay Order Number With Failure Screenshot."
+        )
+        return
+
+    # Forward screenshot and details to Working Group.
+    username = user.full_name
+
+    caption = (
+        "<b>KINDLY CHECK THIS</b>\n\n"
+        f"UID: <code>{html.escape(uid)}</code>\n"
+        f"ORDER NUMBER: <code>{html.escape(order_number)}</code>\n"
+        f"STATUS: FAILURE\n"
+        f"AMOUNT: {html.escape(amount)}\n\n"
+        "● Paid But Not Received.\n\n"
+        f"USER: {html.escape(username)}"
+    )
+
+    try:
+
+        forwarded = await context.bot.send_photo(
+            chat_id=WORKING_GROUP_ID,
+            photo=photo.file_id,
+            caption=caption,
+            parse_mode=ParseMode.HTML
+        )
+
+        # Save original user and group details.
+        PENDING_FAILURES[forwarded.message_id] = {
+            "source_chat_id": chat.id,
+            "source_user_id": user.id,
+            "source_message_id": message.message_id,
+            "uid": uid,
+            "order_number": order_number,
+            "amount": amount,
+        }
+
+        logger.info(
+            "Failure screenshot forwarded. Group message ID: %s",
+            forwarded.message_id
+        )
+
+    except Exception:
+        logger.exception("Failure forwarding failed.")
+
+        await message.reply_text(
+            "Sorry, forwarding failed. Please try again later."
+        )
+
+
+# ==================================================
+# WORKING GROUP STAFF REPLY HANDLER
+# ==================================================
+
+async def handle_staff_reply(update, context):
+
+    message = update.message
+
+    if not message:
+        return
+
+    if not message.reply_to_message:
+        return
+
+    if update.effective_chat.id != WORKING_GROUP_ID:
+        return
+
+    replied_message_id = message.reply_to_message.message_id
+
+    case = PENDING_FAILURES.get(replied_message_id)
+
+    if not case:
+        return
+
+    if not message.text:
+        return
+
+    tech_reply = message.text.strip()
+
+    if not tech_reply:
+        return
+
+    uid = case["uid"]
+    amount = case["amount"]
+
+    user_id = case["source_user_id"]
+
+    # Mention original user in the original source group.
+    mention = (
+        f'<a href="tg://user?id={user_id}">Original User</a>'
+    )
+
+    result_message = (
+        f"YOUR FAILURE PAYING CHECKED\n\n"
+        f"UID: {html.escape(uid)}\n"
+        f"ORDER NUMBER: {html.escape(case['order_number'])}\n"
+        f"AMOUNT: {html.escape(amount)}\n"
+        f"STATUS: FAILURE\n"
+        f"TECH TEAM REPLY: {html.escape(tech_reply)}\n\n"
+        f"● 98pay support\n\n"
+        f"{mention}"
+    )
+
+    try:
+
+        await context.bot.send_message(
+            chat_id=case["source_chat_id"],
+            text=result_message,
+            parse_mode=ParseMode.HTML,
+            reply_to_message_id=case["source_message_id"]
+        )
+
+        # Remove completed case from tracking.
+        PENDING_FAILURES.pop(replied_message_id, None)
+
+        logger.info("Failure result delivered to original group.")
+
+    except Exception:
+        logger.exception("Could not send staff result.")
+
+
+# ==================================================
+# NORMAL TEXT MESSAGE HANDLER
+# ==================================================
 
 async def handle_message(update, context):
 
@@ -247,7 +588,15 @@ async def handle_message(update, context):
     if update.effective_user and update.effective_user.is_bot:
         return
 
-    # Ignore all group admin and owner messages
+    chat = update.effective_chat
+
+    if not chat:
+        return
+
+    # Never auto-reply inside the Working Group.
+    if chat.id == WORKING_GROUP_ID:
+        return
+
     if await is_admin_or_owner(update, context):
         return
 
@@ -258,56 +607,87 @@ async def handle_message(update, context):
     is_paying = matches_patterns(message, PAYING_PATTERNS)
 
     if is_paying:
+
         reply = random.choice(PAYING_REPLIES)
 
     elif is_sell and is_withdraw:
+
         reply = (
             "Dear, please tell us whether your issue is related "
             "to selling or withdrawal so we can guide you correctly."
         )
 
     elif is_withdraw:
+
         reply = random.choice(WITHDRAW_REPLIES)
 
     elif is_sell:
+
         reply = random.choice(SELL_REPLIES)
 
     else:
         return
 
     try:
+
         await update.message.reply_text(reply)
+
         logger.info("Reply sent successfully.")
 
     except Exception:
         logger.exception("Failed to send reply.")
 
 
-# ==============================
-# BOT START
-# ==============================
+# ==================================================
+# MAIN
+# ==================================================
 
 def main():
 
     if not BOT_TOKEN:
-        raise ValueError(
-            "BOT_TOKEN environment variable is missing."
-        )
+        raise ValueError("BOT_TOKEN is missing.")
+
+    if not OCR_API_KEY:
+        raise ValueError("OCR_API_KEY is missing.")
 
     start_health_server()
 
     app = Application.builder().token(BOT_TOKEN).build()
 
+    # Working Group staff replies.
+    app.add_handler(
+        MessageHandler(
+            filters.Chat(WORKING_GROUP_ID)
+            & filters.REPLY
+            & ~filters.COMMAND,
+            handle_staff_reply
+        ),
+        group=0
+    )
+
+    # Failure screenshot detection.
+    app.add_handler(
+        MessageHandler(
+            filters.PHOTO,
+            handle_failure_screenshot
+        ),
+        group=1
+    )
+
+    # Normal SELL / WITHDRAW / PAYING replies.
     app.add_handler(
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
             handle_message
-        )
+        ),
+        group=2
     )
 
-    logger.info("98Pay Bot started.")
+    logger.info("98Pay Bot started successfully.")
 
-    app.run_polling(drop_pending_updates=False)
+    app.run_polling(
+        drop_pending_updates=False
+    )
 
 
 if __name__ == "__main__":
