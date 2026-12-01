@@ -39,22 +39,8 @@ SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE", "bot_settings.json"))
 
 DEFAULT_SETTINGS = {
     "master": True,
-    "sell": True,
-    "withdraw": True,
-    "paying": True,
-    "failure_ocr": True,
-    "buy_record": True,
-    "staff_forward": True,
 }
 
-SETTING_LABELS = {
-    "sell": "SELL Auto Reply",
-    "withdraw": "WITHDRAW Auto Reply",
-    "paying": "55 PAYING Replies",
-    "failure_ocr": "FAILURE Screenshot OCR",
-    "buy_record": "BUY RECORD Detection",
-    "staff_forward": "Staff Reply Forwarding",
-}
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -75,10 +61,8 @@ def load_settings():
             with SETTINGS_FILE.open("r", encoding="utf-8") as file:
                 saved = json.load(file)
 
-            if isinstance(saved, dict):
-                for key in DEFAULT_SETTINGS:
-                    if isinstance(saved.get(key), bool):
-                        settings[key] = saved[key]
+            if isinstance(saved, dict) and isinstance(saved.get("master"), bool):
+                settings["master"] = saved["master"]
 
     except Exception:
         logger.exception("Could not load settings; using default settings.")
@@ -105,12 +89,13 @@ def save_settings():
         return False
 
 
-def feature_enabled(name):
-    return SETTINGS.get("master", True) and SETTINGS.get(name, True)
+def feature_enabled(name=None):
+    # One master switch controls every automatic bot feature.
+    return SETTINGS.get("master", True)
 
 
 # ==================================================
-# 3. OWNER-ONLY TELEGRAM CONTROL PANEL
+# 3. OWNER-ONLY SINGLE-BUTTON CONTROL PANEL
 # ==================================================
 
 def is_owner(update):
@@ -119,77 +104,37 @@ def is_owner(update):
 
 
 def control_keyboard():
-    # Compact two-column layout for a cleaner Telegram control dashboard.
-    rows = []
-    keys = list(SETTING_LABELS.items())
+    if SETTINGS["master"]:
+        button_text = "🟢 BOT ONLINE  •  TAP TO TURN OFF"
+    else:
+        button_text = "🔴 BOT OFFLINE  •  TAP TO TURN ON"
 
-    for index in range(0, len(keys), 2):
-        row = []
-        for key, label in keys[index:index + 2]:
-            status = "🟢" if SETTINGS[key] else "🔴"
-            short_label = {
-                "sell": "SELL",
-                "withdraw": "WITHDRAW",
-                "paying": "PAYING ×55",
-                "failure_ocr": "FAILURE OCR",
-                "buy_record": "BUY RECORD",
-                "staff_forward": "STAFF REPLY",
-            }[key]
-            row.append(InlineKeyboardButton(
-                f"{status} {short_label}",
-                callback_data=f"toggle:{key}"
-            ))
-        rows.append(row)
-
-    master_status = "🟢 ON" if SETTINGS["master"] else "🔴 OFF"
-    rows.append([InlineKeyboardButton(
-        f"⚙️ MASTER SYSTEM  ·  {master_status}",
-        callback_data="toggle:master"
-    )])
-    rows.append([
-        InlineKeyboardButton("📊 SYSTEM STATUS", callback_data="status"),
-        InlineKeyboardButton("↻ RESET DEFAULTS", callback_data="reset")
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(button_text, callback_data="toggle:master")]
     ])
-    return InlineKeyboardMarkup(rows)
 
 
 def status_text():
-    master_on = SETTINGS["master"]
-    active_count = sum(1 for key in SETTING_LABELS if SETTINGS[key])
-    total_count = len(SETTING_LABELS)
-    system_label = "🟢 OPERATIONAL" if master_on else "🔴 PAUSED"
+    if SETTINGS["master"]:
+        state = "🟢 <b>ALL SYSTEMS ONLINE</b>"
+        instruction = "Tap the button below to pause the complete bot."
+    else:
+        state = "🔴 <b>BOT IS PAUSED</b>"
+        instruction = "Tap the button below to activate all bot features."
 
-    lines = [
+    return "\n".join([
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
-        "🤖 <b>SHERU-KING</b>",
-        "<b>CONTROL CENTER</b>",
-        "<i>98Pay • Owner Dashboard</i>",
+        "👑 <b>SHERU-KING</b>",
+        "<b>MASTER CONTROL</b>",
+        "<i>98Pay • Owner Access</i>",
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
         "",
-        f"<b>SYSTEM:</b> {system_label}",
-        f"<b>MODULES ENABLED:</b> {active_count}/{total_count}",
-        f"<b>OWNER:</b> <code>{OWNER_ID}</code>",
+        f"<b>SYSTEM STATUS:</b> {state}",
+        "<b>CONTROL:</b> One-tap ON / OFF",
         "",
-        "<b>FEATURE OVERVIEW</b>",
-    ]
-
-    for key, label in SETTING_LABELS.items():
-        status = "🟢 ENABLED" if SETTINGS[key] else "🔴 DISABLED"
-        lines.append(f"{label}  —  <b>{status}</b>")
-
-    lines.extend([
-        "",
-        f"<b>MASTER SYSTEM:</b> {'🟢 ON' if master_on else '🔴 OFF'}",
-        "",
-        "<i>Select a module below to change its state.</i>",
+        f"<i>{instruction}</i>",
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
     ])
-    return "\n".join(lines)
-
-
-def is_owner(update):
-    user = update.effective_user
-    return bool(user and user.id == OWNER_ID)
 
 
 async def control_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -209,35 +154,25 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if not query.from_user or query.from_user.id != OWNER_ID:
-        await query.answer("⛔ You are not authorized.", show_alert=True)
+        await query.answer("⛔ Owner access only.", show_alert=True)
         return
 
-    data = query.data or ""
+    if query.data != "toggle:master":
+        await query.answer("Unknown control.", show_alert=True)
+        return
 
-    if data.startswith("toggle:"):
-        key = data.split(":", 1)[1]
-        if key not in DEFAULT_SETTINGS:
-            await query.answer("Unknown setting.", show_alert=True)
-            return
-        SETTINGS[key] = not SETTINGS[key]
-        saved = save_settings()
-        await query.answer(
-            "Setting updated." if saved else "Updated, but saving failed."
-        )
+    SETTINGS["master"] = not SETTINGS["master"]
+    saved = save_settings()
 
-    elif data == "status":
-        await query.answer("Current settings")
-
-    elif data == "reset":
-        SETTINGS.update(DEFAULT_SETTINGS)
-        saved = save_settings()
-        await query.answer(
-            "All settings reset to default." if saved else "Reset, but saving failed.",
-            show_alert=True
-        )
+    if SETTINGS["master"]:
+        popup = "🟢 SHERU-KING ACTIVATED\nAll bot features are ON."
     else:
-        await query.answer()
-        return
+        popup = "🔴 SHERU-KING PAUSED\nAll automatic bot features are OFF."
+
+    if not saved:
+        popup += "\nWarning: setting could not be saved."
+
+    await query.answer(popup, show_alert=True)
 
     try:
         await query.edit_message_text(
@@ -1162,7 +1097,7 @@ def main():
     app.add_handler(
         CallbackQueryHandler(
             control_callback,
-            pattern=r"^(toggle:(master|sell|withdraw|paying|failure_ocr|buy_record|staff_forward)|status|reset)$"
+            pattern=r"^toggle:master$"
         ),
         group=0
     )
