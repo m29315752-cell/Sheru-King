@@ -119,119 +119,72 @@ def is_owner(update):
 
 
 def control_keyboard():
+    # Compact two-column layout for a cleaner Telegram control dashboard.
     rows = []
+    keys = list(SETTING_LABELS.items())
 
-    for key, label in SETTING_LABELS.items():
-        status = "🟢 ON" if SETTINGS[key] else "🔴 OFF"
-        rows.append([
-            InlineKeyboardButton(
-                f"{label}: {status}",
+    for index in range(0, len(keys), 2):
+        row = []
+        for key, label in keys[index:index + 2]:
+            status = "🟢" if SETTINGS[key] else "🔴"
+            short_label = {
+                "sell": "SELL",
+                "withdraw": "WITHDRAW",
+                "paying": "PAYING ×55",
+                "failure_ocr": "FAILURE OCR",
+                "buy_record": "BUY RECORD",
+                "staff_forward": "STAFF REPLY",
+            }[key]
+            row.append(InlineKeyboardButton(
+                f"{status} {short_label}",
                 callback_data=f"toggle:{key}"
-            )
-        ])
+            ))
+        rows.append(row)
 
     master_status = "🟢 ON" if SETTINGS["master"] else "🔴 OFF"
-
+    rows.append([InlineKeyboardButton(
+        f"⚙️ MASTER SYSTEM  ·  {master_status}",
+        callback_data="toggle:master"
+    )])
     rows.append([
-        InlineKeyboardButton(
-            f"MASTER BOT: {master_status}",
-            callback_data="toggle:master"
-        )
+        InlineKeyboardButton("📊 SYSTEM STATUS", callback_data="status"),
+        InlineKeyboardButton("↻ RESET DEFAULTS", callback_data="reset")
     ])
-
-    rows.append([
-        InlineKeyboardButton("📊 CHECK STATUS", callback_data="status"),
-        InlineKeyboardButton("♻️ RESET SETTINGS", callback_data="reset")
-    ])
-
     return InlineKeyboardMarkup(rows)
 
 
 def status_text():
+    master_on = SETTINGS["master"]
+    active_count = sum(1 for key in SETTING_LABELS if SETTINGS[key])
+    total_count = len(SETTING_LABELS)
+    system_label = "🟢 OPERATIONAL" if master_on else "🔴 PAUSED"
+
     lines = [
-        "🤖 <b>SHERU-KING CONTROL PANEL</b>",
+        "<b>━━━━━━━━━━━━━━━━━━━━</b>",
+        "🤖 <b>SHERU-KING</b>",
+        "<b>CONTROL CENTER</b>",
+        "<i>98Pay • Owner Dashboard</i>",
+        "<b>━━━━━━━━━━━━━━━━━━━━</b>",
         "",
-        f"OWNER ID: <code>{OWNER_ID}</code>",
+        f"<b>SYSTEM:</b> {system_label}",
+        f"<b>MODULES ENABLED:</b> {active_count}/{total_count}",
+        f"<b>OWNER:</b> <code>{OWNER_ID}</code>",
         "",
-        f"MASTER BOT: <b>{'ON' if SETTINGS['master'] else 'OFF'}</b>",
+        "<b>FEATURE OVERVIEW</b>",
     ]
 
     for key, label in SETTING_LABELS.items():
-        lines.append(
-            f"{label}: <b>{'ON' if SETTINGS[key] else 'OFF'}</b>"
-        )
+        status = "🟢 ENABLED" if SETTINGS[key] else "🔴 DISABLED"
+        lines.append(f"{label}  —  <b>{status}</b>")
 
     lines.extend([
         "",
-        "Use the buttons below to control each feature."
+        f"<b>MASTER SYSTEM:</b> {'🟢 ON' if master_on else '🔴 OFF'}",
+        "",
+        "<i>Select a module below to change its state.</i>",
+        "<b>━━━━━━━━━━━━━━━━━━━━</b>",
     ])
-
     return "\n".join(lines)
-
-
-async def control_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_owner(update):
-        return
-
-    await update.effective_message.reply_text(
-        status_text(),
-        parse_mode=ParseMode.HTML,
-        reply_markup=control_keyboard()
-    )
-
-
-async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-
-    if not query:
-        return
-
-    if not query.from_user or query.from_user.id != OWNER_ID:
-        await query.answer("⛔ You are not authorized.", show_alert=True)
-        return
-
-    data = query.data or ""
-
-    if data.startswith("toggle:"):
-        key = data.split(":", 1)[1]
-
-        if key not in DEFAULT_SETTINGS:
-            await query.answer("Unknown setting.", show_alert=True)
-            return
-
-        SETTINGS[key] = not SETTINGS[key]
-        saved = save_settings()
-
-        await query.answer(
-            "Setting updated." if saved else "Updated, but saving failed."
-        )
-
-    elif data == "status":
-        await query.answer("Current settings")
-
-    elif data == "reset":
-        for key, value in DEFAULT_SETTINGS.items():
-            SETTINGS[key] = value
-
-        saved = save_settings()
-
-        await query.answer(
-            "All settings reset to default." if saved else "Reset, but saving failed.",
-            show_alert=True
-        )
-
-    else:
-        await query.answer()
-        return
-
-    try:
-        await query.edit_message_text(
-            status_text(),
-            parse_mode=ParseMode.HTML,
-            reply_markup=control_keyboard()
-        )
-    except Exception:
-        logger.exception("Could not refresh control panel message.")
 
 
 # ==================================================
@@ -1141,7 +1094,7 @@ def main():
     app.add_handler(
         CallbackQueryHandler(
             control_callback,
-            pattern=r"^(toggle:|status$|reset$)"
+            pattern=r"^(toggle:(master|sell|withdraw|paying|failure_ocr|buy_record|staff_forward)|status|reset)$"
         ),
         group=0
     )
