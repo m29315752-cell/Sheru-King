@@ -187,6 +187,68 @@ def status_text():
     return "\n".join(lines)
 
 
+def is_owner(update):
+    user = update.effective_user
+    return bool(user and user.id == OWNER_ID)
+
+
+async def control_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(update):
+        return
+
+    await update.effective_message.reply_text(
+        status_text(),
+        parse_mode=ParseMode.HTML,
+        reply_markup=control_keyboard()
+    )
+
+
+async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query:
+        return
+
+    if not query.from_user or query.from_user.id != OWNER_ID:
+        await query.answer("⛔ You are not authorized.", show_alert=True)
+        return
+
+    data = query.data or ""
+
+    if data.startswith("toggle:"):
+        key = data.split(":", 1)[1]
+        if key not in DEFAULT_SETTINGS:
+            await query.answer("Unknown setting.", show_alert=True)
+            return
+        SETTINGS[key] = not SETTINGS[key]
+        saved = save_settings()
+        await query.answer(
+            "Setting updated." if saved else "Updated, but saving failed."
+        )
+
+    elif data == "status":
+        await query.answer("Current settings")
+
+    elif data == "reset":
+        SETTINGS.update(DEFAULT_SETTINGS)
+        saved = save_settings()
+        await query.answer(
+            "All settings reset to default." if saved else "Reset, but saving failed.",
+            show_alert=True
+        )
+    else:
+        await query.answer()
+        return
+
+    try:
+        await query.edit_message_text(
+            status_text(),
+            parse_mode=ParseMode.HTML,
+            reply_markup=control_keyboard()
+        )
+    except Exception:
+        logger.exception("Could not refresh control panel message.")
+
+
 # ==================================================
 # 4. RENDER HEALTH SERVER
 # ==================================================
@@ -736,7 +798,9 @@ async def handle_failure_screenshot(update, context):
     if chat.type not in ("group", "supergroup"):
         return
 
-    if not feature_enabled("failure_ocr"):
+    # Continue OCR if either screenshot module is enabled.
+    # BUY RECORD has its own independent toggle.
+    if not feature_enabled("failure_ocr") and not feature_enabled("buy_record"):
         return
 
     if await is_admin_or_owner(update, context):
@@ -850,6 +914,10 @@ async def handle_failure_screenshot(update, context):
     # --------------------------------------------------
 
     else:
+        if not feature_enabled("failure_ocr"):
+            logger.info("Individual FAILURE OCR is OFF; screenshot ignored.")
+            return
+
         if not re.search(
             r"\b(failure|failed|fail)\b",
             combined_text,
