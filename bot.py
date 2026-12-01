@@ -9,7 +9,12 @@ import threading
 import io
 import requests
 
-from PIL import Image, ImageEnhance, ImageFilter, ImageOps
+from PIL import (
+    Image,
+    ImageEnhance,
+    ImageFilter,
+    ImageOps,
+)
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -22,12 +27,14 @@ from telegram.ext import (
     filters,
 )
 
+
 # ==================================================
-# CONFIGURATION
+# 1. CONFIGURATION
 # ==================================================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 OCR_API_KEY = os.getenv("OCR_API_KEY")
+
 PORT = int(os.getenv("PORT", "10000"))
 
 WORKING_GROUP_ID = -1003745385592
@@ -43,15 +50,17 @@ logger = logging.getLogger(__name__)
 
 
 # ==================================================
-# HEALTH SERVER
+# 2. RENDER HEALTH SERVER
 # ==================================================
 
 class HealthHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
+
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.end_headers()
+
         self.wfile.write(b"98Pay Bot Running")
 
     def log_message(self, format, *args):
@@ -74,7 +83,7 @@ def start_health_server():
 
 
 # ==================================================
-# SELL REPLIES
+# 3. SELL REPLIES
 # ==================================================
 
 SELL_REPLIES = [
@@ -87,7 +96,7 @@ SELL_REPLIES = [
 
 
 # ==================================================
-# WITHDRAW REPLIES
+# 4. WITHDRAW REPLIES
 # ==================================================
 
 WITHDRAW_REPLIES = [
@@ -100,7 +109,7 @@ WITHDRAW_REPLIES = [
 
 
 # ==================================================
-# PAYING REPLIES (55 VARIATIONS)
+# 5. PAYING REPLIES - 55 VARIATIONS
 # ==================================================
 
 PAYING_REPLIES = [
@@ -164,7 +173,7 @@ PAYING_REPLIES = [
 
 
 # ==================================================
-# KEYWORD DETECTION
+# 6. KEYWORD DETECTION
 # ==================================================
 
 SELL_PATTERNS = [
@@ -200,6 +209,7 @@ PAYING_PATTERNS = [
 
 
 def matches_patterns(message, patterns):
+
     return any(
         re.search(pattern, message)
         for pattern in patterns
@@ -207,7 +217,7 @@ def matches_patterns(message, patterns):
 
 
 # ==================================================
-# ADMIN PROTECTION
+# 7. ADMIN / OWNER PROTECTION
 # ==================================================
 
 async def is_admin_or_owner(update, context):
@@ -232,7 +242,8 @@ async def is_admin_or_owner(update, context):
         )
 
         admin_ids = {
-            admin.user.id for admin in administrators
+            admin.user.id
+            for admin in administrators
         }
 
         return user.id in admin_ids
@@ -241,12 +252,12 @@ async def is_admin_or_owner(update, context):
 
         logger.exception("Admin verification failed.")
 
-        # Fail closed: do not reply if admin status is unknown.
+        # Do not reply if admin status cannot be verified.
         return True
 
 
 # ==================================================
-# UID & ORDER NUMBER
+# 8. UID & ORDER NUMBER DETECTION
 # ==================================================
 
 UID_PATTERN = re.compile(
@@ -283,14 +294,19 @@ def extract_identifiers(text):
         if valid_identifier(value) and value not in orders:
             orders.append(value)
 
-    return (
-        ", ".join(uids) if uids else "Not Found",
-        ", ".join(orders) if orders else "Not Found"
+    uid = ", ".join(uids) if uids else "Not Found"
+
+    order = (
+        ", ".join(orders)
+        if orders
+        else "Not Found"
     )
+
+    return uid, order
 
 
 # ==================================================
-# IMAGE PREPROCESSING
+# 9. IMAGE PREPROCESSING - INDIVIDUAL SCREENSHOTS
 # ==================================================
 
 def prepare_ocr_images(image_bytes):
@@ -301,14 +317,20 @@ def prepare_ocr_images(image_bytes):
 
     images = []
 
-    # 1. Original image
+    # Original
     original = io.BytesIO()
-    image.save(original, format="JPEG", quality=95)
+
+    image.save(
+        original,
+        format="JPEG",
+        quality=95
+    )
+
     images.append(original.getvalue())
 
     width, height = image.size
 
-    # 2. Enhanced full image
+    # Enhanced full image
     enhanced = ImageOps.grayscale(image)
 
     enhanced = ImageOps.autocontrast(enhanced)
@@ -334,19 +356,20 @@ def prepare_ocr_images(image_bytes):
         quality=98
     )
 
-    images.append(enhanced_buffer.getvalue())
-
-    # 3. Crop upper transaction details
-    left = int(width * 0.05)
-    right = int(width * 0.95)
-    top = int(height * 0.12)
-    bottom = int(height * 0.55)
-
-    cropped = image.crop(
-        (left, top, right, bottom)
+    images.append(
+        enhanced_buffer.getvalue()
     )
 
+    # Individual screenshot details crop
+    cropped = image.crop((
+        int(width * 0.05),
+        int(height * 0.12),
+        int(width * 0.95),
+        int(height * 0.55)
+    ))
+
     cropped = ImageOps.grayscale(cropped)
+
     cropped = ImageOps.autocontrast(cropped)
 
     cropped = cropped.resize(
@@ -373,13 +396,15 @@ def prepare_ocr_images(image_bytes):
         quality=98
     )
 
-    images.append(crop_buffer.getvalue())
+    images.append(
+        crop_buffer.getvalue()
+    )
 
     return images
 
 
 # ==================================================
-# OCR.SPACE REQUEST
+# 10. OCR.SPACE API
 # ==================================================
 
 def ocr_single_image(image_bytes):
@@ -412,6 +437,7 @@ def ocr_single_image(image_bytes):
     result = response.json()
 
     if result.get("IsErroredOnProcessing"):
+
         raise ValueError(
             str(result.get("ErrorMessage"))
         )
@@ -428,7 +454,7 @@ def ocr_single_image(image_bytes):
 
 
 # ==================================================
-# MULTIPLE OCR METHODS
+# 11. FULL SCREENSHOT OCR
 # ==================================================
 
 def run_ocr(image_bytes):
@@ -444,27 +470,29 @@ def run_ocr(image_bytes):
 
         try:
 
-            text = ocr_single_image(prepared_image)
+            text = ocr_single_image(
+                prepared_image
+            )
 
             if text:
                 all_text.append(text)
 
             logger.info(
-                "OCR method %s completed.",
+                "Full OCR method %s completed.",
                 index + 1
             )
 
         except Exception:
 
             logger.exception(
-                "OCR method %s failed.",
+                "Full OCR method %s failed.",
                 index + 1
             )
 
     combined = "\n".join(all_text)
 
     logger.info(
-        "OCR extracted text: %s",
+        "Full OCR text: %s",
         combined[:3000]
     )
 
@@ -472,18 +500,100 @@ def run_ocr(image_bytes):
 
 
 # ==================================================
-# AMOUNT EXTRACTION
+# 12. BUY RECORD TOP ORDER OCR
+# ==================================================
+
+def run_top_order_ocr(image_bytes):
+
+    image = Image.open(
+        io.BytesIO(image_bytes)
+    ).convert("RGB")
+
+    width, height = image.size
+
+    # Crop the first/top transaction card only.
+    crop = image.crop((
+        int(width * 0.03),
+        int(height * 0.22),
+        int(width * 0.97),
+        int(height * 0.47)
+    ))
+
+    crop = ImageOps.grayscale(crop)
+
+    crop = ImageOps.autocontrast(crop)
+
+    crop = crop.resize(
+        (
+            crop.width * 4,
+            crop.height * 4
+        ),
+        Image.Resampling.LANCZOS
+    )
+
+    crop = ImageEnhance.Contrast(
+        crop
+    ).enhance(2.2)
+
+    crop = crop.filter(
+        ImageFilter.SHARPEN
+    )
+
+    buffer = io.BytesIO()
+
+    crop.save(
+        buffer,
+        format="JPEG",
+        quality=98
+    )
+
+    return ocr_single_image(
+        buffer.getvalue()
+    )
+
+
+# ==================================================
+# 13. BUY RECORD TOP STATUS DETECTION
+# ==================================================
+
+def extract_top_order_status(text):
+
+    if not text:
+        return None
+
+    # Read only the first detected status.
+    match = re.search(
+        r"\b(failure|failed|paying|success)\b",
+        text,
+        re.IGNORECASE
+    )
+
+    if not match:
+        return None
+
+    status = match.group(1).lower()
+
+    if status == "failed":
+        return "FAILURE"
+
+    return status.upper()
+
+
+# ==================================================
+# 14. AMOUNT EXTRACTION
 # ==================================================
 
 def clean_amount(value):
 
     value = value.replace(",", "").strip()
 
-    # Correct common OCR mistakes in numeric values.
     value = value.replace("O", "0")
     value = value.replace("o", "0")
 
-    if not re.fullmatch(r"\d+(?:\.\d{1,2})?", value):
+    if not re.fullmatch(
+        r"\d+(?:\.\d{1,2})?",
+        value
+    ):
         return None
 
     try:
@@ -496,7 +606,11 @@ def clean_amount(value):
         if number.is_integer():
             return str(int(number))
 
-        return f"{number:.2f}".rstrip("0").rstrip(".")
+        return (
+            f"{number:.2f}"
+            .rstrip("0")
+            .rstrip(".")
+        )
 
     except ValueError:
         return None
@@ -513,31 +627,53 @@ def extract_amount(text):
         if line.strip()
     ]
 
-    # Method 1: Find the Amount label and read its value.
+    # First priority: Amount label.
     for index, line in enumerate(lines):
 
-        if re.search(
+        if not re.search(
             r"\bamount\b",
             line,
             re.IGNORECASE
         ):
+            continue
 
-            # Check current line and next line.
-            nearby = line
+        nearby = line
 
-            if index + 1 < len(lines):
-                nearby += " " + lines[index + 1]
+        if index + 1 < len(lines):
+            nearby += " " + lines[index + 1]
 
-            # Stop before Reward or Receive fields.
-            nearby = re.split(
-                r"\b(reward|receive|received|payment method|created time)\b",
-                nearby,
-                flags=re.IGNORECASE
-            )[0]
+        nearby = re.split(
+            r"\b(reward|receive|received|payment method|created time)\b",
+            nearby,
+            flags=re.IGNORECASE
+        )[0]
+
+        match = re.search(
+            r"\bamount\b.{0,60}?(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+            nearby,
+            re.IGNORECASE
+        )
+
+        if match:
+
+            amount = clean_amount(
+                match.group(1)
+            )
+
+            if amount:
+                logger.info(
+                    "Amount extracted from Amount label: %s",
+                    amount
+                )
+
+                return amount
+
+        # Amount value may appear on next line.
+        if index + 1 < len(lines):
 
             match = re.search(
-                r"\bamount\b.{0,60}?(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
-                nearby,
+                r"(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+                lines[index + 1],
                 re.IGNORECASE
             )
 
@@ -548,33 +684,9 @@ def extract_amount(text):
                 )
 
                 if amount:
-                    logger.info(
-                        "Amount extracted using label: %s",
-                        amount
-                    )
-
                     return amount
 
-            # Handle amount label on one line,
-            # value on the following line.
-            for candidate in lines[index + 1:index + 2]:
-
-                match = re.search(
-                    r"(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
-                    candidate,
-                    re.IGNORECASE
-                )
-
-                if match:
-
-                    amount = clean_amount(
-                        match.group(1)
-                    )
-
-                    if amount:
-                        return amount
-
-    # Method 2: Currency-based extraction.
+    # Second priority: currency value.
     currency_pattern = re.compile(
         r"(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
         re.IGNORECASE
@@ -587,14 +699,8 @@ def extract_amount(text):
         )
 
         if amount:
-            logger.info(
-                "Amount extracted using currency: %s",
-                amount
-            )
-
             return amount
 
-    # Do not guess an amount from unrelated numbers.
     logger.warning(
         "Amount could not be confidently extracted."
     )
@@ -603,14 +709,14 @@ def extract_amount(text):
 
 
 # ==================================================
-# PENDING FAILURE CASES
+# 15. PENDING FAILURE CASES
 # ==================================================
 
 PENDING_FAILURES = {}
 
 
 # ==================================================
-# FAILURE SCREENSHOT HANDLER
+# 16. FAILURE SCREENSHOT HANDLER
 # ==================================================
 
 async def handle_failure_screenshot(update, context):
@@ -639,6 +745,7 @@ async def handle_failure_screenshot(update, context):
     if not user:
         return
 
+    # Download screenshot.
     try:
 
         photo = message.photo[-1]
@@ -649,22 +756,29 @@ async def handle_failure_screenshot(update, context):
 
         image_bytes = await telegram_file.download_as_bytearray()
 
+        image_bytes = bytes(image_bytes)
+
     except Exception:
 
-        logger.exception("Screenshot download failed.")
+        logger.exception(
+            "Screenshot download failed."
+        )
+
         return
 
-    # OCR processing
+    # Full screenshot OCR.
     try:
 
         ocr_text = await asyncio.to_thread(
             run_ocr,
-            bytes(image_bytes)
+            image_bytes
         )
 
     except Exception:
 
-        logger.exception("OCR processing failed.")
+        logger.exception(
+            "Full screenshot OCR failed."
+        )
 
         await message.reply_text(
             "Screenshot reading failed. Please try again."
@@ -672,55 +786,165 @@ async def handle_failure_screenshot(update, context):
 
         return
 
+    caption_text = message.caption or ""
+
     combined_text = (
-        (message.caption or "")
+        caption_text
         + "\n"
         + ocr_text
     )
 
-    # Detect failure screenshot.
-    if not re.search(
-        r"\b(failure|failed|fail)\b",
-        combined_text,
-        re.IGNORECASE
-    ):
-        return
-
-    # Extract UID and Order Number.
-    uid, order_number = extract_identifiers(
-        combined_text
+    # Detect Buy Record list.
+    is_buy_record = bool(
+        re.search(
+            r"buy\s*record",
+            ocr_text,
+            re.IGNORECASE
+        )
     )
 
-    if uid == "Not Found" and order_number == "Not Found":
+    # --------------------------------------------------
+    # BUY RECORD LIST LOGIC
+    # --------------------------------------------------
 
-        await message.reply_text(
-            "Please Share Your 98pay Uid Or 98pay Order Number With Failure Screenshot."
+    if is_buy_record:
+
+        logger.info(
+            "Buy Record screenshot detected."
         )
 
-        return
+        try:
 
-    # Extract amount using all OCR results.
-    amount = extract_amount(ocr_text)
+            top_text = await asyncio.to_thread(
+                run_top_order_ocr,
+                image_bytes
+            )
 
-    # Never forward an unverified amount.
-    if amount is None:
+        except Exception:
 
-        await message.reply_text(
-            "Dear, we could not clearly read the transaction amount. "
-            "Please send a clearer Failure screenshot."
+            logger.exception(
+                "Top order OCR failed."
+            )
+
+            await message.reply_text(
+                "Unable to read the top order. Please send a clearer screenshot."
+            )
+
+            return
+
+        logger.info(
+            "Top order OCR text: %s",
+            top_text[:2000]
         )
 
-        return
+        top_status = extract_top_order_status(
+            top_text
+        )
 
-    # Working Group message.
-    caption = (
-        "<b>KINDLY CHECK THIS</b>\n\n"
-        f"UID: <code>{html.escape(uid)}</code>\n"
-        f"ORDER NUMBER: <code>{html.escape(order_number)}</code>\n"
-        "STATUS: FAILURE\n"
-        f"AMOUNT: ₹{html.escape(amount)}\n\n"
-        "● Paid But Not Received."
-    )
+        logger.info(
+            "BUY RECORD TOP STATUS: %s",
+            top_status
+        )
+
+        # Only top FAILURE is processed.
+        # Top PAYING and SUCCESS are ignored.
+        if top_status != "FAILURE":
+            return
+
+        # Amount comes only from top card OCR.
+        amount = extract_amount(
+            top_text
+        )
+
+        if amount is None:
+
+            await message.reply_text(
+                "Unable to read the top order amount. "
+                "Please send a clearer screenshot."
+            )
+
+            return
+
+        # Order number is not required for Buy Record.
+        uid, _ = extract_identifiers(
+            combined_text
+        )
+
+        if uid == "Not Found":
+
+            await message.reply_text(
+                "Please Share Your 98pay Uid With Failure Screenshot."
+            )
+
+            return
+
+        order_number = "Not Required"
+
+    # --------------------------------------------------
+    # INDIVIDUAL FAILURE SCREENSHOT LOGIC
+    # --------------------------------------------------
+
+    else:
+
+        if not re.search(
+            r"\b(failure|failed|fail)\b",
+            combined_text,
+            re.IGNORECASE
+        ):
+            return
+
+        uid, order_number = extract_identifiers(
+            combined_text
+        )
+
+        if (
+            uid == "Not Found"
+            and order_number == "Not Found"
+        ):
+
+            await message.reply_text(
+                "Please Share Your 98pay Uid Or 98pay Order Number With Failure Screenshot."
+            )
+
+            return
+
+        amount = extract_amount(
+            ocr_text
+        )
+
+        if amount is None:
+
+            await message.reply_text(
+                "Dear, we could not clearly read the transaction amount. "
+                "Please send a clearer Failure screenshot."
+            )
+
+            return
+
+    # --------------------------------------------------
+    # FORWARD FAILURE TO WORKING GROUP
+    # --------------------------------------------------
+
+    if is_buy_record:
+
+        caption = (
+            "<b>KINDLY CHECK THIS</b>\n\n"
+            f"UID: <code>{html.escape(uid)}</code>\n"
+            "STATUS: FAILURE\n"
+            f"AMOUNT: ₹{html.escape(amount)}\n\n"
+            "● Paid But Not Received."
+        )
+
+    else:
+
+        caption = (
+            "<b>KINDLY CHECK THIS</b>\n\n"
+            f"UID: <code>{html.escape(uid)}</code>\n"
+            f"ORDER NUMBER: <code>{html.escape(order_number)}</code>\n"
+            "STATUS: FAILURE\n"
+            f"AMOUNT: ₹{html.escape(amount)}\n\n"
+            "● Paid But Not Received."
+        )
 
     try:
 
@@ -731,8 +955,10 @@ async def handle_failure_screenshot(update, context):
             parse_mode=ParseMode.HTML
         )
 
-        # Save original group details.
-        PENDING_FAILURES[forwarded.message_id] = {
+        # Save original group information.
+        PENDING_FAILURES[
+            forwarded.message_id
+        ] = {
 
             "source_chat_id": chat.id,
 
@@ -747,7 +973,6 @@ async def handle_failure_screenshot(update, context):
             "amount": amount,
         }
 
-        # Original group acknowledgement.
         acknowledgement = (
             "Don't worry, your order will be under checking. "
             "It may take 1–2 hours. Don't panic.\n\n"
@@ -760,26 +985,32 @@ async def handle_failure_screenshot(update, context):
         )
 
         logger.info(
-            "Failure forwarded successfully. Amount: %s",
-            amount
+            "FAILURE forwarded successfully. "
+            "UID=%s AMOUNT=%s BUY_RECORD=%s",
+            uid,
+            amount,
+            is_buy_record
         )
 
     except Exception:
 
         logger.exception(
-            "Failure forwarding or acknowledgement failed."
+            "Failure forwarding failed."
         )
 
 
 # ==================================================
-# WORKING GROUP STAFF REPLY
+# 17. WORKING GROUP STAFF REPLY
 # ==================================================
 
 async def handle_staff_reply(update, context):
 
     message = update.message
 
-    if not message or not message.reply_to_message:
+    if not message:
+        return
+
+    if not message.reply_to_message:
         return
 
     if update.effective_chat.id != WORKING_GROUP_ID:
@@ -813,7 +1044,6 @@ async def handle_staff_reply(update, context):
     result_message = (
         "YOUR FAILURE PAYING CHECKED\n\n"
         f"UID: {html.escape(case['uid'])}\n"
-        f"ORDER NUMBER: {html.escape(case['order_number'])}\n"
         f"AMOUNT: ₹{html.escape(case['amount'])}\n"
         "STATUS: FAILURE\n"
         f"TECH TEAM REPLY: {html.escape(tech_reply)}\n\n"
@@ -847,7 +1077,7 @@ async def handle_staff_reply(update, context):
 
 
 # ==================================================
-# NORMAL MESSAGE HANDLER
+# 18. NORMAL MESSAGE HANDLER
 # ==================================================
 
 async def handle_message(update, context):
@@ -855,12 +1085,18 @@ async def handle_message(update, context):
     if not update.message or not update.message.text:
         return
 
-    if update.effective_user and update.effective_user.is_bot:
+    if (
+        update.effective_user
+        and update.effective_user.is_bot
+    ):
         return
 
     chat = update.effective_chat
 
-    if not chat or chat.id == WORKING_GROUP_ID:
+    if not chat:
+        return
+
+    if chat.id == WORKING_GROUP_ID:
         return
 
     if await is_admin_or_owner(update, context):
@@ -924,24 +1160,24 @@ async def handle_message(update, context):
     except Exception:
 
         logger.exception(
-            "Message reply failed."
+            "Normal message reply failed."
         )
 
 
 # ==================================================
-# MAIN
+# 19. BOT START
 # ==================================================
 
 def main():
 
     if not BOT_TOKEN:
         raise ValueError(
-            "BOT_TOKEN is missing."
+            "BOT_TOKEN environment variable is missing."
         )
 
     if not OCR_API_KEY:
         raise ValueError(
-            "OCR_API_KEY is missing."
+            "OCR_API_KEY environment variable is missing."
         )
 
     start_health_server()
@@ -952,7 +1188,7 @@ def main():
         .build()
     )
 
-    # Staff replies in Working Group.
+    # Working Group staff replies.
     app.add_handler(
         MessageHandler(
             filters.Chat(WORKING_GROUP_ID)
@@ -963,7 +1199,7 @@ def main():
         group=0
     )
 
-    # Failure screenshots.
+    # All photo screenshots.
     app.add_handler(
         MessageHandler(
             filters.PHOTO,
@@ -972,7 +1208,7 @@ def main():
         group=1
     )
 
-    # Normal text replies.
+    # Normal text messages.
     app.add_handler(
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
