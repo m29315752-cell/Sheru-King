@@ -86,11 +86,10 @@ WITHDRAW_REPLIES = [
 
 
 # ==============================
-# PAYING REPLIES (55 VARIATIONS)
+# PAYING REPLIES
 # ==============================
 
 PAYING_REPLIES = [
-
     "Don't worry, it may take some time. Please wait for system processing.",
     "Don't worry, this isn't necessarily an issue. Please wait for processing.",
     "Make sure your tool is active. If active, please wait for processing.",
@@ -147,7 +146,6 @@ PAYING_REPLIES = [
     "Dear, please allow the system to complete its verification.",
     "Please remain patient while your transaction is being processed.",
     "Your payment is being checked. Kindly wait for the next update."
-
 ]
 
 
@@ -195,13 +193,53 @@ def matches_patterns(message, patterns):
 
 
 # ==============================
+# ADMIN & OWNER PROTECTION
+# ==============================
+
+async def is_admin_or_owner(update, context):
+
+    chat = update.effective_chat
+    user = update.effective_user
+    message = update.effective_message
+
+    if not chat or not user:
+        return False
+
+    # Only group and supergroup admin checks
+    if chat.type not in ("group", "supergroup"):
+        return False
+
+    # Anonymous admin messages
+    if message and message.sender_chat:
+        return True
+
+    try:
+        administrators = await context.bot.get_chat_administrators(
+            chat_id=chat.id
+        )
+
+        admin_ids = {
+            admin.user.id
+            for admin in administrators
+        }
+
+        if user.id in admin_ids:
+            logger.info("Admin/owner message ignored: %s", user.id)
+            return True
+
+        return False
+
+    except Exception:
+        logger.exception("Admin verification failed. Message ignored.")
+        # Fail closed: never reply if admin status cannot be verified.
+        return True
+
+
+# ==============================
 # MAIN MESSAGE HANDLER
 # ==============================
 
-async def handle_message(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE
-):
+async def handle_message(update, context):
 
     if not update.message or not update.message.text:
         return
@@ -209,13 +247,15 @@ async def handle_message(
     if update.effective_user and update.effective_user.is_bot:
         return
 
+    # Ignore all group admin and owner messages
+    if await is_admin_or_owner(update, context):
+        return
+
     message = update.message.text.lower().strip()
 
     is_sell = matches_patterns(message, SELL_PATTERNS)
     is_withdraw = matches_patterns(message, WITHDRAW_PATTERNS)
     is_paying = matches_patterns(message, PAYING_PATTERNS)
-
-    # PAYING PRIORITY
 
     if is_paying:
         reply = random.choice(PAYING_REPLIES)
