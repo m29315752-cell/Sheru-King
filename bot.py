@@ -20,12 +20,11 @@ from telegram.ext import (
 )
 
 # ==================================================
-# 98PAY BOT - CONFIGURATION
+# CONFIGURATION
 # ==================================================
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 OCR_API_KEY = os.getenv("OCR_API_KEY")
-
 PORT = int(os.getenv("PORT", "10000"))
 
 WORKING_GROUP_ID = -1003745385592
@@ -198,10 +197,7 @@ PAYING_PATTERNS = [
 
 
 def matches_patterns(message, patterns):
-    return any(
-        re.search(pattern, message)
-        for pattern in patterns
-    )
+    return any(re.search(pattern, message) for pattern in patterns)
 
 
 # ==================================================
@@ -229,14 +225,10 @@ async def is_admin_or_owner(update, context):
         )
 
         admin_ids = {
-            admin.user.id
-            for admin in administrators
+            admin.user.id for admin in administrators
         }
 
-        if user.id in admin_ids:
-            return True
-
-        return False
+        return user.id in admin_ids
 
     except Exception:
         logger.exception("Admin verification failed.")
@@ -244,7 +236,7 @@ async def is_admin_or_owner(update, context):
 
 
 # ==================================================
-# FAILURE SCREENSHOT - IDENTIFIER DETECTION
+# UID & ORDER NUMBER DETECTION
 # ==================================================
 
 UID_PATTERN = re.compile(
@@ -259,10 +251,10 @@ ORDER_PATTERN = re.compile(
 def valid_identifier(value):
 
     return (
-        any(c.isdigit() for c in value)
+        value.isalnum()
+        and any(c.isdigit() for c in value)
         and any(c.islower() for c in value)
         and any(c.isupper() for c in value)
-        and value.isalnum()
     )
 
 
@@ -272,12 +264,10 @@ def extract_identifiers(text):
     orders = []
 
     for value in UID_PATTERN.findall(text):
-
         if valid_identifier(value) and value not in uids:
             uids.append(value)
 
     for value in ORDER_PATTERN.findall(text):
-
         if valid_identifier(value) and value not in orders:
             orders.append(value)
 
@@ -288,32 +278,35 @@ def extract_identifiers(text):
 
 
 # ==================================================
-# AMOUNT EXTRACTION
+# IMPROVED AMOUNT EXTRACTION
 # ==================================================
 
 def extract_amount(text):
 
+    normalized = text.replace("\n", " ")
+
     patterns = [
-        r"(?:amount|amt|paid|total)\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+        r"amount\s*(?:is|[:=\-])?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
         r"(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+        r"(?:paid|total|receive|received)\s*(?:amount)?\s*(?:is|[:=\-])?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
     ]
 
     for pattern in patterns:
 
         match = re.search(
             pattern,
-            text,
+            normalized,
             re.IGNORECASE
         )
 
         if match:
-            return match.group(1)
+            return match.group(1).replace(",", "")
 
     return "Not Found"
 
 
 # ==================================================
-# OCR.SPACE IMAGE RECOGNITION
+# OCR.SPACE
 # ==================================================
 
 def run_ocr(image_bytes):
@@ -345,9 +338,7 @@ def run_ocr(image_bytes):
     result = response.json()
 
     if result.get("IsErroredOnProcessing"):
-        raise ValueError(
-            str(result.get("ErrorMessage", "OCR processing failed"))
-        )
+        raise ValueError(str(result.get("ErrorMessage")))
 
     parsed_results = result.get("ParsedResults", [])
 
@@ -364,9 +355,6 @@ def run_ocr(image_bytes):
 # FAILURE CASE TRACKING
 # ==================================================
 
-# Maps forwarded Working Group message IDs to original cases.
-# This is in-memory storage and resets if Render restarts.
-
 PENDING_FAILURES = {}
 
 
@@ -378,7 +366,7 @@ async def handle_failure_screenshot(update, context):
 
     message = update.message
 
-    if not message:
+    if not message or not message.photo:
         return
 
     chat = update.effective_chat
@@ -386,7 +374,6 @@ async def handle_failure_screenshot(update, context):
     if not chat:
         return
 
-    # Working Group is only for forwarding and staff replies.
     if chat.id == WORKING_GROUP_ID:
         return
 
@@ -396,21 +383,16 @@ async def handle_failure_screenshot(update, context):
     if await is_admin_or_owner(update, context):
         return
 
-    if not message.photo:
-        return
-
     user = update.effective_user
 
     if not user:
         return
 
-    # Download original screenshot.
     try:
+
         photo = message.photo[-1]
 
-        telegram_file = await context.bot.get_file(
-            photo.file_id
-        )
+        telegram_file = await context.bot.get_file(photo.file_id)
 
         image_bytes = await telegram_file.download_as_bytearray()
 
@@ -418,8 +400,9 @@ async def handle_failure_screenshot(update, context):
         logger.exception("Screenshot download failed.")
         return
 
-    # OCR processing.
+    # OCR
     try:
+
         ocr_text = await asyncio.to_thread(
             run_ocr,
             bytes(image_bytes)
@@ -439,20 +422,17 @@ async def handle_failure_screenshot(update, context):
         + ocr_text
     )
 
-    # Only process screenshots containing failure status.
     if not re.search(
         r"\b(failure|failed|fail)\b",
         combined_text,
         re.IGNORECASE
     ):
-        logger.info("Screenshot is not identified as FAILURE.")
         return
 
     uid, order_number = extract_identifiers(combined_text)
 
     amount = extract_amount(ocr_text)
 
-    # Require at least one valid identifier.
     if uid == "Not Found" and order_number == "Not Found":
 
         await message.reply_text(
@@ -460,17 +440,13 @@ async def handle_failure_screenshot(update, context):
         )
         return
 
-    # Forward screenshot and details to Working Group.
-    username = user.full_name
-
     caption = (
         "<b>KINDLY CHECK THIS</b>\n\n"
         f"UID: <code>{html.escape(uid)}</code>\n"
         f"ORDER NUMBER: <code>{html.escape(order_number)}</code>\n"
         f"STATUS: FAILURE\n"
         f"AMOUNT: {html.escape(amount)}\n\n"
-        "● Paid But Not Received.\n\n"
-        f"USER: {html.escape(username)}"
+        "● Paid But Not Received."
     )
 
     try:
@@ -482,7 +458,6 @@ async def handle_failure_screenshot(update, context):
             parse_mode=ParseMode.HTML
         )
 
-        # Save original user and group details.
         PENDING_FAILURES[forwarded.message_id] = {
             "source_chat_id": chat.id,
             "source_user_id": user.id,
@@ -492,31 +467,34 @@ async def handle_failure_screenshot(update, context):
             "amount": amount,
         }
 
+        # NEW: Immediate acknowledgement in original group.
+        acknowledgement = (
+            "Don't worry, your order will be under checking. "
+            "It may take 1-2 hours. Don't panic.\n\n"
+            "Thanks for your patience 🙏\n\n"
+            "● 98Pay Team"
+        )
+
+        await message.reply_text(acknowledgement)
+
         logger.info(
-            "Failure screenshot forwarded. Group message ID: %s",
-            forwarded.message_id
+            "Failure forwarded and acknowledgement sent. Amount: %s",
+            amount
         )
 
     except Exception:
-        logger.exception("Failure forwarding failed.")
-
-        await message.reply_text(
-            "Sorry, forwarding failed. Please try again later."
-        )
+        logger.exception("Failure forwarding or acknowledgement failed.")
 
 
 # ==================================================
-# WORKING GROUP STAFF REPLY HANDLER
+# WORKING GROUP STAFF REPLY
 # ==================================================
 
 async def handle_staff_reply(update, context):
 
     message = update.message
 
-    if not message:
-        return
-
-    if not message.reply_to_message:
+    if not message or not message.reply_to_message:
         return
 
     if update.effective_chat.id != WORKING_GROUP_ID:
@@ -537,24 +515,20 @@ async def handle_staff_reply(update, context):
     if not tech_reply:
         return
 
-    uid = case["uid"]
-    amount = case["amount"]
-
     user_id = case["source_user_id"]
 
-    # Mention original user in the original source group.
     mention = (
         f'<a href="tg://user?id={user_id}">Original User</a>'
     )
 
     result_message = (
-        f"YOUR FAILURE PAYING CHECKED\n\n"
-        f"UID: {html.escape(uid)}\n"
+        "YOUR FAILURE PAYING CHECKED\n\n"
+        f"UID: {html.escape(case['uid'])}\n"
         f"ORDER NUMBER: {html.escape(case['order_number'])}\n"
-        f"AMOUNT: {html.escape(amount)}\n"
-        f"STATUS: FAILURE\n"
+        f"AMOUNT: {html.escape(case['amount'])}\n"
+        "STATUS: FAILURE\n"
         f"TECH TEAM REPLY: {html.escape(tech_reply)}\n\n"
-        f"● 98pay support\n\n"
+        "● 98pay support\n\n"
         f"{mention}"
     )
 
@@ -567,17 +541,16 @@ async def handle_staff_reply(update, context):
             reply_to_message_id=case["source_message_id"]
         )
 
-        # Remove completed case from tracking.
         PENDING_FAILURES.pop(replied_message_id, None)
 
-        logger.info("Failure result delivered to original group.")
+        logger.info("Staff reply delivered to original group.")
 
     except Exception:
-        logger.exception("Could not send staff result.")
+        logger.exception("Could not deliver staff reply.")
 
 
 # ==================================================
-# NORMAL TEXT MESSAGE HANDLER
+# NORMAL MESSAGE HANDLER
 # ==================================================
 
 async def handle_message(update, context):
@@ -590,11 +563,7 @@ async def handle_message(update, context):
 
     chat = update.effective_chat
 
-    if not chat:
-        return
-
-    # Never auto-reply inside the Working Group.
-    if chat.id == WORKING_GROUP_ID:
+    if not chat or chat.id == WORKING_GROUP_ID:
         return
 
     if await is_admin_or_owner(update, context):
@@ -607,35 +576,29 @@ async def handle_message(update, context):
     is_paying = matches_patterns(message, PAYING_PATTERNS)
 
     if is_paying:
-
         reply = random.choice(PAYING_REPLIES)
 
     elif is_sell and is_withdraw:
-
         reply = (
             "Dear, please tell us whether your issue is related "
             "to selling or withdrawal so we can guide you correctly."
         )
 
     elif is_withdraw:
-
         reply = random.choice(WITHDRAW_REPLIES)
 
     elif is_sell:
-
         reply = random.choice(SELL_REPLIES)
 
     else:
         return
 
     try:
-
         await update.message.reply_text(reply)
-
         logger.info("Reply sent successfully.")
 
     except Exception:
-        logger.exception("Failed to send reply.")
+        logger.exception("Message reply failed.")
 
 
 # ==================================================
@@ -654,7 +617,6 @@ def main():
 
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Working Group staff replies.
     app.add_handler(
         MessageHandler(
             filters.Chat(WORKING_GROUP_ID)
@@ -665,7 +627,6 @@ def main():
         group=0
     )
 
-    # Failure screenshot detection.
     app.add_handler(
         MessageHandler(
             filters.PHOTO,
@@ -674,7 +635,6 @@ def main():
         group=1
     )
 
-    # Normal SELL / WITHDRAW / PAYING replies.
     app.add_handler(
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
@@ -685,9 +645,7 @@ def main():
 
     logger.info("98Pay Bot started successfully.")
 
-    app.run_polling(
-        drop_pending_updates=False
-    )
+    app.run_polling(drop_pending_updates=False)
 
 
 if __name__ == "__main__":
