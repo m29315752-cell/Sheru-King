@@ -1133,7 +1133,7 @@ def main():
     )
 
     logger.info("98Pay Bot started successfully.")
-    app.run_polling(drop_pending_updates=False)
+    app.run_polling(drop_pending_updates=True)
 
 
 if __name__ == "__main__":
