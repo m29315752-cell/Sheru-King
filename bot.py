@@ -725,12 +725,13 @@ async def handle_failure_screenshot(update, context):
         return
 
     forward_caption = (
-        "<b>YOUR FAILURE PAYMENT CHECK</b>\n\n"
-        f"UID: <code>{html.escape(uid)}</code>\n"
-        f"ORDER NUMBER: <code>{html.escape(order_number)}</code>\n"
-        "STATUS: FAILURE\n"
-        f"AMOUNT: ₹{html.escape(amount)}\n\n"
-        "● 98Pay Support"
+        "🚨 <b>PLEASE URGENTLY CHECK THIS</b>\n\n"
+        f"🆔 <b>UID:</b> <code>{html.escape(uid)}</code>\n"
+        f"📦 <b>ORDER NUMBER:</b> <code>{html.escape(order_number)}</code>\n"
+        "❌ <b>STATUS:</b> FAILURE\n"
+        f"💰 <b>AMOUNT:</b> ₹{html.escape(amount)}\n\n"
+        "━━━━━━━━━\n"
+        "🟢 <b>98Pay Support Team</b>"
     )
 
     try:
