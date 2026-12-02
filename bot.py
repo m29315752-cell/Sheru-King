@@ -352,30 +352,38 @@ def valid_identifier(value):
 
 def extract_identifiers(text):
     """
-    Strict label-based extraction.
-    UID is accepted only after UID/User ID label.
-    Order number is accepted only after Order No./Order Number label.
-    No unlabelled fallback is used, so chunks of a long order number
-    can never be mistaken for an 8-character UID.
+    Extract identifiers by their labels.
+    Accepted UID labels: UID, User ID, or ID (for messages like Id-Rm50EuCc).
+    Accepted order labels: Order No, Order Number, or Order ID.
+    The Order ID field is removed before generic ID/UID detection so its
+    first 8 characters can never be misclassified as a UID.
     """
     if not text:
         return "Not Found", "Not Found"
 
-    def labelled_values(label_pattern, length):
-        pattern = re.compile(
-            rf"(?<![A-Za-z0-9])(?:{label_pattern})"
-            rf"\s*[:=,\-]?\s*([A-Za-z0-9]{{{length}}})(?![A-Za-z0-9])",
-            re.IGNORECASE
-        )
+    def valid_values(pattern, source):
         values = []
-        for match in pattern.finditer(text):
+        for match in pattern.finditer(source):
             value = match.group(1)
             if valid_identifier(value) and value not in values:
                 values.append(value)
         return values
 
-    uid_values = labelled_values(r"(?:98\s*pay\s*)?(?:uid|user\s*id)", 8)
-    order_values = labelled_values(r"order\s*(?:no\.?|number|id)", 24)
+    order_pattern = re.compile(
+        r"(?<![A-Za-z0-9])Order\s*(?:No\.?|Number|ID)"
+        r"\s*[:=,\-]?\s*([A-Za-z0-9]{24})(?![A-Za-z0-9])",
+        re.IGNORECASE
+    )
+    order_values = valid_values(order_pattern, text)
+    uid_source = order_pattern.sub(" ", text)
+
+    uid_pattern = re.compile(
+        r"(?<![A-Za-z0-9])(?:98\s*pay\s*)?"
+        r"(?:UID|User\s*ID|ID)"
+        r"\s*[:=,\-]?\s*([A-Za-z0-9]{8})(?![A-Za-z0-9])",
+        re.IGNORECASE
+    )
+    uid_values = valid_values(uid_pattern, uid_source)
 
     return (
         ", ".join(uid_values) if uid_values else "Not Found",
@@ -953,7 +961,7 @@ async def handle_message(update, context):
 
     # Remember explicitly labelled UID/Order messages so they can be
     # associated with the user's FAILURE screenshot sent shortly afterward.
-    if message_obj.text and user and chat.type in ("group", "supergroup"):
+    if (message_obj.text or message_obj.caption) and user and chat.type in ("group", "supergroup"):
         remember_id_message(message_obj, chat, user)
 
     # Photo captions are handled here for SELL/WITHDRAW/PAYING.
