@@ -14,7 +14,7 @@ from pathlib import Path
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
@@ -680,10 +680,59 @@ PENDING_FAILURES = load_pending_failures()
 # 14. FAILURE + BUY RECORD SCREENSHOT HANDLER
 # ==================================================
 
+# Telegram sends each photo in an album as a separate update. Buffer those
+# updates briefly and process the album once to avoid duplicate replies.
+ALBUM_BUFFERS = {}
+ALBUM_PROCESSING_DELAY = 1.8
+
+
 async def handle_failure_screenshot(update, context):
     message = update.effective_message
     chat = update.effective_chat
+
+    if not message or not chat or not message.photo:
+        return
+
+    media_group_id = message.media_group_id
+    if not media_group_id:
+        await process_failure_screenshot(update, context, [message])
+        return
+
+    key = f"{chat.id}:{media_group_id}"
+    buffer = ALBUM_BUFFERS.setdefault(key, {
+        "update": update,
+        "messages": [],
+        "task": None,
+    })
+
+    # Avoid duplicate insertion if Telegram update delivery is retried.
+    if not any(item.message_id == message.message_id for item in buffer["messages"]):
+        buffer["messages"].append(message)
+
+    if buffer["task"] is None:
+        async def process_after_album_arrives():
+            await asyncio.sleep(ALBUM_PROCESSING_DELAY)
+            ready = ALBUM_BUFFERS.pop(key, None)
+            if not ready:
+                return
+            ordered_messages = sorted(
+                ready["messages"],
+                key=lambda item: item.message_id
+            )
+            await process_failure_screenshot(
+                ready["update"],
+                context,
+                ordered_messages
+            )
+
+        buffer["task"] = asyncio.create_task(process_after_album_arrives())
+
+
+async def process_failure_screenshot(update, context, album_messages=None):
+    message = update.effective_message
+    chat = update.effective_chat
     user = update.effective_user
+    album_messages = album_messages or ([message] if message else [])
 
     if not message or not message.photo or not chat:
         return
@@ -826,12 +875,30 @@ async def handle_failure_screenshot(update, context):
     )
 
     try:
-        forwarded = await context.bot.send_photo(
-            chat_id=WORKING_GROUP_ID,
-            photo=photo.file_id,
-            caption=forward_caption,
-            parse_mode=ParseMode.HTML
-        )
+        album_media = []
+        for index, album_message in enumerate(album_messages):
+            if not album_message.photo:
+                continue
+            media_kwargs = {"media": album_message.photo[-1].file_id}
+            if index == 0:
+                media_kwargs["caption"] = forward_caption
+                media_kwargs["parse_mode"] = ParseMode.HTML
+            album_media.append(InputMediaPhoto(**media_kwargs))
+
+        if len(album_media) > 1:
+            forwarded_messages = await context.bot.send_media_group(
+                chat_id=WORKING_GROUP_ID,
+                media=album_media
+            )
+            forwarded = forwarded_messages[0]
+        else:
+            forwarded = await context.bot.send_photo(
+                chat_id=WORKING_GROUP_ID,
+                photo=photo.file_id,
+                caption=forward_caption,
+                parse_mode=ParseMode.HTML
+            )
+            forwarded_messages = [forwarded]
 
         # Forward the user's separately sent UID/Order Number messages too.
         for item in recent_id_messages:
@@ -847,7 +914,7 @@ async def handle_failure_screenshot(update, context):
                     item["message_id"]
                 )
 
-        PENDING_FAILURES[str(forwarded.message_id)] = {
+        case_data = {
             "source_chat_id": chat.id,
             "source_user_id": user.id,
             "source_message_id": message.message_id,
@@ -855,6 +922,8 @@ async def handle_failure_screenshot(update, context):
             "order_number": order_number,
             "amount": amount,
         }
+        for forwarded_item in forwarded_messages:
+            PENDING_FAILURES[str(forwarded_item.message_id)] = case_data
         save_pending_failures()
         logger.info(
             "FAILURE screenshot forwarded. source_chat=%s source_message=%s working_message=%s",
