@@ -646,6 +646,7 @@ def extract_amount(text):
 # ==================================================
 
 PENDING_FAILURES_FILE = Path(os.getenv("PENDING_FAILURES_FILE", "pending_failures.json"))
+MODERATION_FILE = Path(os.getenv("MODERATION_FILE", "moderation_warnings.json"))
 
 
 def load_pending_failures():
@@ -1039,8 +1040,279 @@ async def handle_message(update, context):
         logger.exception("Normal message reply failed.")
 
 
+
+
 # ==================================================
-# 17. BOT START
+# 17. ANTI-PROMOTION + ANTI-DM MODERATION
+# ==================================================
+
+PROMOTION_WARNING_MESSAGES = {
+    1: (
+        "🐶 <b>SHERU-KING CAUGHT YOU PROMOTING!</b>\n\n"
+        "Hey, Marketing Manager! 😂\n\n"
+        "Your promotional message has been deleted.\n"
+        "This group is not your advertising agency. Keep your promotions to yourself!\n\n"
+        "⚠️ <b>WARNING: 1/3</b>\n"
+        "Try following the rules next time! 😏\n\n"
+        "👑 98Pay Security Team"
+    ),
+    2: (
+        "🚨 <b>STILL PROMOTING? WHAT A SURPRISE!</b> 😂\n\n"
+        "Your promotional content has been deleted AGAIN.\n"
+        "We warned you once. This is not your personal marketplace!\n\n"
+        "⚠️ <b>WARNING: 2/3</b>\n"
+        "One more advertisement and your group membership becomes history! 🚪\n\n"
+        "👑 SHERU-KING SECURITY"
+    ),
+    3: (
+        "☠️ <b>YOUR PROMOTION CAMPAIGN IS OVER!</b>\n\n"
+        "Three chances. Three warnings. Zero improvement! 😂\n\n"
+        "⚠️ <b>WARNING: 3/3 — LIMIT REACHED</b>\n"
+        "🔨 <b>PERMANENT BAN ACTIVATED!</b>\n\n"
+        "Your advertising career in this group has officially ended. Goodbye, Marketing Legend! 😎\n\n"
+        "👑 98Pay Security Team"
+    ),
+}
+
+DM_WARNING_MESSAGES = {
+    1: (
+        "📩 <b>LOOKING FOR PRIVATE FRIENDS?</b> 😂\n\n"
+        "Hey, Secret Agent!\n\n"
+        "Your message has been deleted.\n"
+        "This is a public support group, not a personal dating or DM center!\n\n"
+        "⚠️ <b>WARNING: 1/3</b>\n"
+        "Keep conversations in the group. 😏\n\n"
+        "👑 98Pay Security Team"
+    ),
+    2: (
+        "🚨 <b>BRO, WHY SO DESPERATE FOR DMs?</b> 😂\n\n"
+        "Your personal contact request has been deleted AGAIN.\n"
+        "Stop asking members to inbox you or contact you privately.\n\n"
+        "⚠️ <b>WARNING: 2/3</b>\n"
+        "One more attempt and your private messaging career ends here! 🚫\n\n"
+        "👑 SHERU-KING SECURITY"
+    ),
+    3: (
+        "☠️ <b>NO MORE PRIVATE MISSIONS, CHAMPION!</b>\n\n"
+        "You were warned THREE times, but you still couldn't follow one simple rule!\n\n"
+        "⚠️ <b>WARNING: 3/3 — LIMIT REACHED</b>\n"
+        "🔨 <b>PERMANENT BAN ACTIVATED!</b>\n\n"
+        "Your DM invitation has been rejected. Your membership has been cancelled! 😂\n\n"
+        "👑 98Pay Security Team"
+    ),
+}
+
+# Deliberately phrase-based and deterministic (no AI).
+DM_PATTERNS = [
+    r"\bdm\s+me\b", r"\bmessage\s+me\s+(?:privately|personally|in\s+private)?\b",
+    r"\bpm\s+me\b", r"\binbox\s+me\b", r"\btext\s+me\s+(?:privately|personally)?\b",
+    r"\bcontact\s+me\s+(?:privately|personally|in\s+private)\b",
+    r"\bcome\s+to\s+(?:my\s+)?(?:dm|inbox|pm)\b",
+    r"\bcheck\s+(?:your\s+)?(?:dm|inbox|pm)\b",
+    r"\bping\s+me\s+(?:in\s+)?(?:dm|pm)\b",
+    r"\bmy\s+dm\s+is\s+open\b", r"\bopen\s+dm\b",
+    r"\bpersonal\s+message\s+me\b", r"\bmsg\s+me\s+(?:privately|personally)?\b",
+    r"\b(?:whatsapp|telegram)\s+(?:me|par\s+message\s+karo|pe\s+message\s+karo)\b",
+    r"\b(?:message|msg|text)\s+me\s+on\s+(?:whatsapp|telegram)\b",
+    r"\b(?:inbox|dm|pm)\s+(?:me|him|her|them)\b",
+    r"\b(?:mujhe|muze|muje)\s+(?:dm|message|msg|inbox)\s+(?:karo|kar|kijiye)\b",
+    r"\b(?:mujhe|muje)\s+personal\s+(?:message|msg)\s+(?:karo|kar)\b",
+    r"\b(?:dm|inbox|pm)\s+me\s+(?:bro|bhai|dear)?\b",
+    r"\bcontact\s+me\s+for\s+(?:details|help|info|more)\b",
+]
+
+PROMOTION_PHRASES = [
+    r"\bjoin\s+my\s+(?:group|channel|community)\b",
+    r"\bsubscribe\s+to\s+my\b", r"\bfollow\s+my\s+(?:page|account|channel)\b",
+    r"\bregister\s+(?:here|now)\b", r"\bsign\s*up\s+(?:here|now)\b",
+    r"\buse\s+my\s+(?:referral|refer|promo)\s*code\b",
+    r"\breferral\s+(?:link|code)\b", r"\baffiliate\s+link\b",
+    r"\bearn\s+money\s+(?:online|from\s+home)\b",
+    r"\bcontact\s+me\s+for\s+(?:business|investment|earning)\b",
+    r"\bvisit\s+my\s+(?:website|channel|page)\b",
+]
+
+URL_PATTERN = re.compile(
+    r"(?i)(?:https?://|www\.|t\.me/|telegram\.me/|wa\.me/|"
+    r"chat\.whatsapp\.com/|instagram\.com/|facebook\.com/|"
+    r"youtube\.com/|youtu\.be/|bit\.ly/|tinyurl\.com/|"
+    r"linktr\.ee/|cutt\.ly/)"
+)
+OBFUSCATED_URL_PATTERN = re.compile(
+    r"(?i)(?:t\s*[\.\[\(]\s*dot\s*[\]\)]?\s*me|"
+    r"www\s*[\.\[\(]\s*dot\s*[\]\)]?\s*|"
+    r"https?\s*[:：]\s*/\s*/)"
+)
+
+
+def load_moderation_data():
+    try:
+        if MODERATION_FILE.exists():
+            with MODERATION_FILE.open("r", encoding="utf-8") as file:
+                data = json.load(file)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        logger.exception("Could not load moderation warning data.")
+    return {}
+
+
+MODERATION_DATA = load_moderation_data()
+
+
+def save_moderation_data():
+    try:
+        MODERATION_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp = MODERATION_FILE.with_suffix(".tmp")
+        with temp.open("w", encoding="utf-8") as file:
+            json.dump(MODERATION_DATA, file, ensure_ascii=False, indent=2)
+        temp.replace(MODERATION_FILE)
+        return True
+    except Exception:
+        logger.exception("Could not save moderation warning data.")
+        return False
+
+
+def normalize_moderation_text(text):
+    text = (text or "").lower()
+    # Remove invisible characters and normalize common spacing tricks.
+    text = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
+    text = text.replace("[dot]", ".").replace("(dot)", ".")
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
+
+
+def message_has_hidden_url(message):
+    entities = list(message.entities or []) + list(message.caption_entities or [])
+    for entity in entities:
+        entity_type = getattr(entity.type, "value", entity.type)
+        if entity_type in ("url", "text_link"):
+            return True
+    return False
+
+
+def classify_moderation_violation(message):
+    raw_text = message.text or message.caption or ""
+    text = normalize_moderation_text(raw_text)
+
+    # A clickable hidden URL is treated as promotion even if its visible text is harmless.
+    if message_has_hidden_url(message):
+        return "promotion"
+
+    # Links in message text/captions and common obfuscated link spellings.
+    if URL_PATTERN.search(text) or OBFUSCATED_URL_PATTERN.search(text):
+        return "promotion"
+
+    # Promotional invitation phrases without an explicit URL.
+    if any(re.search(pattern, text, re.IGNORECASE) for pattern in PROMOTION_PHRASES):
+        return "promotion"
+
+    # DM solicitation is a separate category and has its own strike counter.
+    if any(re.search(pattern, text, re.IGNORECASE) for pattern in DM_PATTERNS):
+        return "dm"
+
+    return None
+
+
+async def handle_anti_abuse(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+
+    if not message or not chat or not user:
+        return
+    if chat.type not in ("group", "supergroup"):
+        return
+    if chat.id == WORKING_GROUP_ID or user.is_bot:
+        return
+    if not feature_enabled():
+        return
+    if user.id == OWNER_ID:
+        return
+    if message.sender_chat:
+        return
+
+    # Exempt all group admins/owners from moderation.
+    try:
+        member = await context.bot.get_chat_member(chat.id, user.id)
+        if member.status in ("administrator", "creator"):
+            return
+    except Exception:
+        # Fail closed: if admin status cannot be checked, do not punish.
+        logger.exception("Could not verify member status; skipping anti-abuse action.")
+        return
+
+    violation = classify_moderation_violation(message)
+    if not violation:
+        return
+
+    try:
+        await message.delete()
+    except Exception:
+        logger.exception("Could not delete violating message.")
+        # Do not increase strikes if deletion failed.
+        return
+
+    key = f"{chat.id}:{user.id}:{violation}"
+    record = MODERATION_DATA.get(key, {})
+    try:
+        strikes = int(record.get("strikes", 0)) + 1
+    except (TypeError, ValueError):
+        strikes = 1
+
+    strikes = min(strikes, 3)
+    MODERATION_DATA[key] = {
+        "strikes": strikes,
+        "username": user.username or "",
+        "first_name": user.first_name or "",
+        "updated_at": int(time.time()),
+    }
+    save_moderation_data()
+
+    warning_text = (
+        PROMOTION_WARNING_MESSAGES[strikes]
+        if violation == "promotion"
+        else DM_WARNING_MESSAGES[strikes]
+    )
+
+    if strikes >= 3:
+        try:
+            await context.bot.ban_chat_member(
+                chat_id=chat.id,
+                user_id=user.id,
+                revoke_messages=False
+            )
+        except Exception:
+            logger.exception("Permanent ban failed for user %s.", user.id)
+            warning_text += "\n\n⚠️ <b>Ban action failed.</b> Please check bot admin permissions."
+
+    try:
+        await context.bot.send_message(
+            chat_id=chat.id,
+            text=warning_text,
+            parse_mode=ParseMode.HTML,
+            reply_to_message_id=message.message_id,
+            allow_sending_without_reply=True
+        )
+    except Exception:
+        # Message is already deleted; still send warning without reply linkage.
+        try:
+            await context.bot.send_message(
+                chat_id=chat.id,
+                text=warning_text,
+                parse_mode=ParseMode.HTML
+            )
+        except Exception:
+            logger.exception("Could not send moderation warning.")
+
+    logger.info(
+        "Anti-abuse action: type=%s strikes=%s chat=%s user=%s",
+        violation, strikes, chat.id, user.id
+    )
+
+
+# ==================================================
+# 18. BOT START
 # ==================================================
 
 def main():
@@ -1051,6 +1323,23 @@ def main():
 
     start_health_server()
     app = Application.builder().token(BOT_TOKEN).build()
+
+    # Moderation runs before normal handlers; edits are also checked.
+    app.add_handler(
+        MessageHandler(
+            (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.DOCUMENT | filters.ANIMATION)
+            & ~filters.COMMAND,
+            handle_anti_abuse
+        ),
+        group=-1
+    )
+    app.add_handler(
+        MessageHandler(
+            (filters.UpdateType.EDITED_MESSAGE | filters.UpdateType.EDITED_CHANNEL_POST),
+            handle_anti_abuse
+        ),
+        group=-1
+    )
 
     app.add_handler(CommandHandler("control", control_command), group=0)
     app.add_handler(
