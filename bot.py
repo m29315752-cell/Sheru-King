@@ -350,16 +350,39 @@ def valid_identifier(value):
 
 
 def extract_identifiers(text):
-    uids, orders = [], []
-    for value in UID_PATTERN.findall(text):
-        if valid_identifier(value) and value not in uids:
-            uids.append(value)
-    for value in ORDER_PATTERN.findall(text):
-        if valid_identifier(value) and value not in orders:
-            orders.append(value)
+    """Extract complete UID (8 chars) and Order Number (24 chars).
+
+    Punctuation such as :, =, commas, and hyphens is treated only as a
+    separator, never as part of an identifier. Labels are preferred; exact
+    length fallback supports OCR that omits a field label.
+    """
+    if not text:
+        return "Not Found", "Not Found"
+
+    def labelled_values(label_pattern, length):
+        pattern = re.compile(
+            rf"\b{label_pattern}\b\s*[:=,\-]?\s*([A-Za-z0-9]{{{length}}})(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        )
+        found = []
+        for match in pattern.finditer(text):
+            value = match.group(1)
+            if valid_identifier(value) and value not in found:
+                found.append(value)
+        return found
+
+    uids = labelled_values(r"(?:98\s*pay\s*)?(?:uid|user\s*id)", 8)
+    orders = labelled_values(r"order\s*(?:no\.?|number|id)", 24)
+
+    # Fallback for OCR text where the label is missing or misread.
+    if not uids:
+        uids = [v for v in UID_PATTERN.findall(text) if valid_identifier(v)]
+    if not orders:
+        orders = [v for v in ORDER_PATTERN.findall(text) if valid_identifier(v)]
+
     return (
-        ", ".join(uids) if uids else "Not Found",
-        ", ".join(orders) if orders else "Not Found"
+        ", ".join(dict.fromkeys(uids)) if uids else "Not Found",
+        ", ".join(dict.fromkeys(orders)) if orders else "Not Found",
     )
 
 
@@ -703,19 +726,36 @@ async def handle_failure_screenshot(update, context):
     has_order = order_number != "Not Found"
 
     if not has_uid and not has_order:
-        await message.reply_text(
-            "Dear, please send the FAILURE screenshot with both UID (8 characters) and Order Number (24 characters). Both are mandatory for verification."
+        reply_text = (
+            "🚨 FAILURE SCREENSHOT RECEIVED\n\n"
+            "Dear, your FAILURE screenshot has been received successfully.\n\n"
+            "🆔 UID: Verification Required\n"
+            "📦 Order Number: Verification Required\n"
+            "❌ Status: FAILURE\n\n"
+            "⏳ Our team will check your case. Please allow 1–2 hours for verification.\n\n"
+            "🟢 98Pay Support Team"
         )
+        await message.reply_text(reply_text)
         return
     if has_uid and not has_order:
-        await message.reply_text(
-            "Dear, Order Number (24 characters) is also required along with your UID. Please resend the FAILURE screenshot with both UID and Order Number details."
+        reply_text = (
+            "🚨 ORDER NUMBER REQUIRED\n\n"
+            "Dear, we have received your UID, but your Order Number (24 characters) is missing.\n\n"
+            "📦 Please send your valid Order Number along with the FAILURE screenshot and UID.\n\n"
+            "Both UID and Order Number are mandatory for verification.\n\n"
+            "🟢 98Pay Support Team"
         )
+        await message.reply_text(reply_text)
         return
     if has_order and not has_uid:
-        await message.reply_text(
-            "Dear, 98Pay UID is also required along with your Order Number. Please resend the FAILURE screenshot with both UID and Order Number details."
+        reply_text = (
+            "🚨 UID REQUIRED\n\n"
+            "Dear, we have received your Order Number, but your 98Pay UID (8 characters) is missing.\n\n"
+            "🆔 Please send your valid 98Pay UID along with the FAILURE screenshot and Order Number.\n\n"
+            "Both UID and Order Number are mandatory for verification.\n\n"
+            "🟢 98Pay Support Team"
         )
+        await message.reply_text(reply_text)
         return
 
     if amount is None:
@@ -763,12 +803,13 @@ async def handle_failure_screenshot(update, context):
 
     acknowledgement = (
         "✅ FAILURE SCREENSHOT RECEIVED\n\n"
-        "Dear, don't worry! Both UID and Order Number have been verified. "
-        "Your case is being forwarded to our technical team for checking. "
-        "Please allow 1–2 hours."
+        "Dear, don't worry! Both UID and Order Number have been successfully verified.\n\n"
+        "Your case is being forwarded to our technical team for checking.\n\n"
+        "⏳ Please allow 1–2 hours for verification. We will keep you updated.\n\n"
+        "🟢 98Pay Support Team"
     )
     try:
-        await message.reply_text(acknowledgement)
+        await message.reply_text(acknowledgement, parse_mode=ParseMode.HTML)
     except Exception:
         logger.exception("Screenshot forwarded, but acknowledgement could not be sent.")
 
@@ -807,13 +848,14 @@ async def handle_staff_reply(update, context):
     user_id = case["source_user_id"]
     mention = f'<a href="tg://user?id={user_id}">User</a>'
     result_message = (
-        "⚠️ YOUR FAILURE PAYING CHECKED\n\n"
+        "✅️ YOU PROBLEM CHECKED\n\n"
         f"{mention}\n\n"
-        f"UID: {html.escape(str(case['uid']))}\n"
-        f"AMOUNT: ₹{html.escape(str(case['amount']))}\n"
-        "STATUS: FAILURE\n"
-        f"TECH TEAM REPLY: {html.escape(tech_reply)}\n\n"
-        "● 98Pay Support"
+        f"🆔 UID: {html.escape(str(case['uid']))}\n"
+        f"📦 ORDER NUMBER: {html.escape(str(case['order_number']))}\n"
+        f"💰 AMOUNT: ₹{html.escape(str(case['amount']))}\n\n"
+        f"TECH TEAM REPLIED : {html.escape(tech_reply)}\n\n"
+        "━━━━━━━━━\n"
+        "🟢 98Pay Support Team"
     )
 
     try:
