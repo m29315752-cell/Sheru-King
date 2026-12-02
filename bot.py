@@ -37,10 +37,7 @@ WORKING_GROUP_ID = -1003745385592
 OCR_API_URL = "https://api.ocr.space/parse/image"
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE", "bot_settings.json"))
 
-DEFAULT_SETTINGS = {
-    "master": True,
-}
-
+DEFAULT_SETTINGS = {"master": True}
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -55,18 +52,14 @@ logger = logging.getLogger(__name__)
 
 def load_settings():
     settings = DEFAULT_SETTINGS.copy()
-
     try:
         if SETTINGS_FILE.exists():
             with SETTINGS_FILE.open("r", encoding="utf-8") as file:
                 saved = json.load(file)
-
             if isinstance(saved, dict) and isinstance(saved.get("master"), bool):
                 settings["master"] = saved["master"]
-
     except Exception:
         logger.exception("Could not load settings; using default settings.")
-
     return settings
 
 
@@ -77,20 +70,16 @@ def save_settings():
     try:
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         temporary_file = SETTINGS_FILE.with_suffix(".tmp")
-
         with temporary_file.open("w", encoding="utf-8") as file:
             json.dump(SETTINGS, file, indent=2)
-
         temporary_file.replace(SETTINGS_FILE)
         return True
-
     except Exception:
         logger.exception("Could not save settings.")
         return False
 
 
 def feature_enabled(name=None):
-    # One master switch controls every automatic bot feature.
     return SETTINGS.get("master", True)
 
 
@@ -105,23 +94,21 @@ def is_owner(update):
 
 def control_keyboard():
     if SETTINGS["master"]:
-        button_text = "🟢 BOT ONLINE  •  TAP TO TURN OFF"
+        text = "🟢 BOT ONLINE  •  TAP TO TURN OFF"
     else:
-        button_text = "🔴 BOT OFFLINE  •  TAP TO TURN ON"
-
+        text = "🔴 BOT OFFLINE  •  TAP TO TURN ON"
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(button_text, callback_data="toggle:master")]
+        [InlineKeyboardButton(text, callback_data="toggle:master")]
     ])
 
 
 def status_text():
     if SETTINGS["master"]:
         state = "🟢 <b>ALL SYSTEMS ONLINE</b>"
-        instruction = "Tap the button below to pause the complete bot."
+        instruction = "Tap below to pause the complete bot."
     else:
         state = "🔴 <b>BOT IS PAUSED</b>"
-        instruction = "Tap the button below to activate all bot features."
-
+        instruction = "Tap below to activate all bot features."
     return "\n".join([
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
         "👑 <b>SHERU-KING</b>",
@@ -140,7 +127,6 @@ def status_text():
 async def control_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         return
-
     await update.effective_message.reply_text(
         status_text(),
         parse_mode=ParseMode.HTML,
@@ -152,11 +138,9 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if not query:
         return
-
     if not query.from_user or query.from_user.id != OWNER_ID:
         await query.answer("⛔ Owner access only.", show_alert=True)
         return
-
     if query.data != "toggle:master":
         await query.answer("Unknown control.", show_alert=True)
         return
@@ -164,16 +148,15 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     SETTINGS["master"] = not SETTINGS["master"]
     saved = save_settings()
 
-    if SETTINGS["master"]:
-        popup = "🟢 SHERU-KING ACTIVATED\nAll bot features are ON."
-    else:
-        popup = "🔴 SHERU-KING PAUSED\nAll automatic bot features are OFF."
-
+    popup = (
+        "🟢 SHERU-KING ACTIVATED\nAll bot features are ON."
+        if SETTINGS["master"]
+        else "🔴 SHERU-KING PAUSED\nAll automatic bot features are OFF."
+    )
     if not saved:
         popup += "\nWarning: setting could not be saved."
 
     await query.answer(popup, show_alert=True)
-
     try:
         await query.edit_message_text(
             status_text(),
@@ -189,7 +172,6 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ==================================================
 
 class HealthHandler(BaseHTTPRequestHandler):
-
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
@@ -202,17 +184,12 @@ class HealthHandler(BaseHTTPRequestHandler):
 
 def start_health_server():
     server = ThreadingHTTPServer(("0.0.0.0", PORT), HealthHandler)
-
-    threading.Thread(
-        target=server.serve_forever,
-        daemon=True
-    ).start()
-
-    logger.info("Health server started.")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    logger.info("Health server started on port %s.", PORT)
 
 
 # ==================================================
-# 5. SELL REPLIES
+# 5. SELL / WITHDRAW / PAYING REPLIES
 # ==================================================
 
 SELL_REPLIES = [
@@ -223,11 +200,6 @@ SELL_REPLIES = [
     "Try relinking your UPI tool for a smoother selling experience."
 ]
 
-
-# ==================================================
-# 6. WITHDRAW REPLIES
-# ==================================================
-
 WITHDRAW_REPLIES = [
     "Dear, please check your linked bank account and try again.",
     "Please verify your withdrawal details and check the order status.",
@@ -235,11 +207,6 @@ WITHDRAW_REPLIES = [
     "Please make sure your bank details are correctly linked.",
     "Kindly check your withdrawal status before submitting another request."
 ]
-
-
-# ==================================================
-# 7. PAYING REPLIES - 55 VARIATIONS
-# ==================================================
 
 PAYING_REPLIES = [
     "Don't worry, it may take some time. Please wait for system processing.",
@@ -302,72 +269,51 @@ PAYING_REPLIES = [
 
 
 # ==================================================
-# 8. KEYWORD DETECTION
+# 6. KEYWORD DETECTION
 # ==================================================
 
 SELL_PATTERNS = [
-    r"\bsell\b",
-    r"\bselling\b",
-    r"\bsell\s*problem\b",
-    r"\bsell\s*issue\b",
-    r"\bsell\s*not\s*working\b",
-    r"\bbechna\b",
-    r"\bbuy\s*sell\b",
-    r"\bupi\s*problem\b",
-    r"\brebind\b",
-    r"\brelink\b",
+    r"\bsell\b", r"\bselling\b", r"\bsell\s*problem\b",
+    r"\bsell\s*issue\b", r"\bsell\s*not\s*working\b",
+    r"\bbechna\b", r"\bbuy\s*sell\b", r"\bupi\s*problem\b",
+    r"\brebind\b", r"\brelink\b",
 ]
 
 WITHDRAW_PATTERNS = [
-    r"\bwithdraw\b",
-    r"\bwithdrawal\b",
-    r"\bwithdraw\s*problem\b",
-    r"\bwithdraw\s*issue\b",
-    r"\bcashout\b",
-    r"\bwithdraw\s*pending\b",
-    r"\bpaisa\s*nahi\s*mila\b",
+    r"\bwithdraw\b", r"\bwithdrawal\b", r"\bwithdraw\s*problem\b",
+    r"\bwithdraw\s*issue\b", r"\bcashout\b",
+    r"\bwithdraw\s*pending\b", r"\bpaisa\s*nahi\s*mila\b",
 ]
 
 PAYING_PATTERNS = [
-    r"\bpaying\b",
-    r"\bpayment\s+processing\b",
-    r"\bprocessing\s+payment\b",
-    r"\bpaying\s+status\b",
+    r"\bpaying\b", r"\bpayment\s+processing\b",
+    r"\bprocessing\s+payment\b", r"\bpaying\s+status\b",
     r"\bpayment\s+pending\b",
 ]
 
 
 def matches_patterns(message, patterns):
-    return any(
-        re.search(pattern, message, re.IGNORECASE)
-        for pattern in patterns
-    )
+    return any(re.search(pattern, message, re.IGNORECASE) for pattern in patterns)
 
 
 def get_normal_reply_category(text):
     message = text.lower().strip()
-
     is_sell = matches_patterns(message, SELL_PATTERNS)
     is_withdraw = matches_patterns(message, WITHDRAW_PATTERNS)
     is_paying = matches_patterns(message, PAYING_PATTERNS)
-
     if is_paying:
         return "PAYING"
-
     if is_sell and is_withdraw:
         return "BOTH"
-
     if is_withdraw:
         return "WITHDRAW"
-
     if is_sell:
         return "SELL"
-
     return None
 
 
 # ==================================================
-# 9. ADMIN / OWNER PROTECTION
+# 7. ADMIN PROTECTION FOR NORMAL AUTO-REPLIES
 # ==================================================
 
 async def is_admin_or_owner(update, context):
@@ -375,43 +321,26 @@ async def is_admin_or_owner(update, context):
     user = update.effective_user
     message = update.effective_message
 
-    if not chat or not user:
+    if not chat or not user or chat.type not in ("group", "supergroup"):
         return False
-
-    if chat.type not in ("group", "supergroup"):
-        return False
-
     if message and message.sender_chat:
         return True
 
     try:
-        administrators = await context.bot.get_chat_administrators(
-            chat_id=chat.id
-        )
-
-        admin_ids = {
-            admin.user.id
-            for admin in administrators
-        }
-
+        administrators = await context.bot.get_chat_administrators(chat_id=chat.id)
+        admin_ids = {admin.user.id for admin in administrators}
         return user.id in admin_ids
-
     except Exception:
-        logger.exception("Admin verification failed.")
+        logger.exception("Admin verification failed; ignoring normal auto-reply.")
         return True
 
 
 # ==================================================
-# 10. UID & ORDER NUMBER DETECTION
+# 8. UID & ORDER NUMBER DETECTION
 # ==================================================
 
-UID_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z0-9]{8}(?![A-Za-z0-9])"
-)
-
-ORDER_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9])[A-Za-z0-9]{24}(?![A-Za-z0-9])"
-)
+UID_PATTERN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{8}(?![A-Za-z0-9])")
+ORDER_PATTERN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{24}(?![A-Za-z0-9])")
 
 
 def valid_identifier(value):
@@ -424,25 +353,21 @@ def valid_identifier(value):
 
 
 def extract_identifiers(text):
-    uids = []
-    orders = []
-
+    uids, orders = [], []
     for value in UID_PATTERN.findall(text):
         if valid_identifier(value) and value not in uids:
             uids.append(value)
-
     for value in ORDER_PATTERN.findall(text):
         if valid_identifier(value) and value not in orders:
             orders.append(value)
-
-    uid = ", ".join(uids) if uids else "Not Found"
-    order = ", ".join(orders) if orders else "Not Found"
-
-    return uid, order
+    return (
+        ", ".join(uids) if uids else "Not Found",
+        ", ".join(orders) if orders else "Not Found"
+    )
 
 
 # ==================================================
-# 11. IMAGE PREPROCESSING - INDIVIDUAL SCREENSHOTS
+# 9. IMAGE PREPROCESSING
 # ==================================================
 
 def prepare_ocr_images(image_bytes):
@@ -454,27 +379,19 @@ def prepare_ocr_images(image_bytes):
     images.append(original.getvalue())
 
     width, height = image.size
-
     enhanced = ImageOps.grayscale(image)
     enhanced = ImageOps.autocontrast(enhanced)
     enhanced = ImageEnhance.Contrast(enhanced).enhance(2.0)
     enhanced = ImageEnhance.Sharpness(enhanced).enhance(2.0)
-    enhanced = enhanced.resize(
-        (width * 2, height * 2),
-        Image.Resampling.LANCZOS
-    )
-
+    enhanced = enhanced.resize((width * 2, height * 2), Image.Resampling.LANCZOS)
     enhanced_buffer = io.BytesIO()
     enhanced.save(enhanced_buffer, format="JPEG", quality=98)
     images.append(enhanced_buffer.getvalue())
 
     cropped = image.crop((
-        int(width * 0.05),
-        int(height * 0.12),
-        int(width * 0.95),
-        int(height * 0.55)
+        int(width * 0.05), int(height * 0.12),
+        int(width * 0.95), int(height * 0.55)
     ))
-
     cropped = ImageOps.grayscale(cropped)
     cropped = ImageOps.autocontrast(cropped)
     cropped = cropped.resize(
@@ -483,7 +400,6 @@ def prepare_ocr_images(image_bytes):
     )
     cropped = ImageEnhance.Contrast(cropped).enhance(2.2)
     cropped = cropped.filter(ImageFilter.SHARPEN)
-
     crop_buffer = io.BytesIO()
     cropped.save(crop_buffer, format="JPEG", quality=98)
     images.append(crop_buffer.getvalue())
@@ -492,10 +408,13 @@ def prepare_ocr_images(image_bytes):
 
 
 # ==================================================
-# 12. OCR.SPACE API
+# 10. OCR.SPACE API
 # ==================================================
 
 def ocr_single_image(image_bytes):
+    if not OCR_API_KEY:
+        raise RuntimeError("OCR_API_KEY environment variable is missing.")
+
     response = requests.post(
         OCR_API_URL,
         data={
@@ -506,135 +425,96 @@ def ocr_single_image(image_bytes):
             "scale": True,
             "isTable": True,
         },
-        files={
-            "file": ("screenshot.jpg", image_bytes, "image/jpeg")
-        },
+        files={"file": ("screenshot.jpg", image_bytes, "image/jpeg")},
         timeout=60
     )
-
     response.raise_for_status()
     result = response.json()
 
     if result.get("IsErroredOnProcessing"):
-        raise ValueError(str(result.get("ErrorMessage")))
+        raise RuntimeError(str(result.get("ErrorMessage")))
 
     parsed = result.get("ParsedResults", [])
-
     if not parsed:
-        return ""
+        error = result.get("ErrorMessage") or result.get("OCRExitCode")
+        raise RuntimeError(f"OCR returned no parsed text. Details: {error}")
 
-    return "\n".join(
-        item.get("ParsedText", "")
-        for item in parsed
-    )
+    return "\n".join(item.get("ParsedText", "") for item in parsed).strip()
 
-
-# ==================================================
-# 13. FULL SCREENSHOT OCR
-# ==================================================
 
 def run_ocr(image_bytes):
     if not OCR_API_KEY:
-        raise ValueError("OCR_API_KEY is missing.")
+        raise RuntimeError("OCR_API_KEY is missing.")
 
     images = prepare_ocr_images(image_bytes)
     all_text = []
 
-    for index, prepared_image in enumerate(images):
+    for index, prepared_image in enumerate(images, start=1):
         try:
             text = ocr_single_image(prepared_image)
-
             if text:
                 all_text.append(text)
+            logger.info("Full OCR method %s completed.", index)
+        except Exception as exc:
+            logger.exception("Full OCR method %s failed: %s", index, exc)
 
-            logger.info("Full OCR method %s completed.", index + 1)
+    combined = "\n".join(all_text).strip()
+    logger.info("Full OCR extracted %s characters.", len(combined))
 
-        except Exception:
-            logger.exception("Full OCR method %s failed.", index + 1)
-
-    combined = "\n".join(all_text)
-    logger.info("Full OCR text: %s", combined[:3000])
+    if not combined:
+        raise RuntimeError(
+            "All OCR attempts returned empty text or failed. "
+            "Check OCR_API_KEY, OCR.space quota, and network."
+        )
     return combined
 
 
 # ==================================================
-# 14. BUY RECORD TOP ORDER OCR
+# 11. BUY RECORD TOP ORDER OCR
 # ==================================================
 
 def run_top_order_ocr(image_bytes):
     image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     width, height = image.size
-
     crop = image.crop((
-        int(width * 0.03),
-        int(height * 0.22),
-        int(width * 0.97),
-        int(height * 0.47)
+        int(width * 0.03), int(height * 0.22),
+        int(width * 0.97), int(height * 0.47)
     ))
-
     crop = ImageOps.grayscale(crop)
     crop = ImageOps.autocontrast(crop)
-    crop = crop.resize(
-        (crop.width * 4, crop.height * 4),
-        Image.Resampling.LANCZOS
-    )
+    crop = crop.resize((crop.width * 4, crop.height * 4), Image.Resampling.LANCZOS)
     crop = ImageEnhance.Contrast(crop).enhance(2.2)
     crop = crop.filter(ImageFilter.SHARPEN)
-
     buffer = io.BytesIO()
     crop.save(buffer, format="JPEG", quality=98)
-
     return ocr_single_image(buffer.getvalue())
 
-
-# ==================================================
-# 15. BUY RECORD TOP STATUS DETECTION
-# ==================================================
 
 def extract_top_order_status(text):
     if not text:
         return None
-
-    match = re.search(
-        r"\b(failure|failed|paying|success)\b",
-        text,
-        re.IGNORECASE
-    )
-
+    match = re.search(r"\b(failure|failed|paying|success)\b", text, re.IGNORECASE)
     if not match:
         return None
-
     status = match.group(1).lower()
-
-    if status == "failed":
-        return "FAILURE"
-
-    return status.upper()
+    return "FAILURE" if status == "failed" else status.upper()
 
 
 # ==================================================
-# 16. AMOUNT EXTRACTION
+# 12. AMOUNT EXTRACTION
 # ==================================================
 
 def clean_amount(value):
-    value = value.replace(",", "").strip()
-    value = value.replace("O", "0")
-    value = value.replace("o", "0")
-
+    value = value.replace(",", "").strip().replace("O", "0").replace("o", "0")
     if not re.fullmatch(r"\d+(?:\.\d{1,2})?", value):
         return None
-
     try:
         number = float(value)
-
         if number <= 0 or number > 100000000:
             return None
-
         if number.is_integer():
             return str(int(number))
-
         return f"{number:.2f}".rstrip("0").rstrip(".")
-
     except ValueError:
         return None
 
@@ -642,54 +522,40 @@ def clean_amount(value):
 def extract_amount(text):
     if not text:
         return None
-
     lines = [
         re.sub(r"\s+", " ", line).strip()
-        for line in text.splitlines()
-        if line.strip()
+        for line in text.splitlines() if line.strip()
     ]
 
     for index, line in enumerate(lines):
         if not re.search(r"\bamount\b", line, re.IGNORECASE):
             continue
-
         nearby = line
-
         if index + 1 < len(lines):
             nearby += " " + lines[index + 1]
-
         nearby = re.split(
             r"\b(reward|receive|received|payment method|created time)\b",
             nearby,
             flags=re.IGNORECASE
         )[0]
-
         match = re.search(
             r"\bamount\b.{0,60}?(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
             nearby,
             re.IGNORECASE
         )
-
         if match:
             amount = clean_amount(match.group(1))
-
             if amount:
-                logger.info(
-                    "Amount extracted from Amount label: %s",
-                    amount
-                )
+                logger.info("Amount extracted from Amount label: %s", amount)
                 return amount
-
         if index + 1 < len(lines):
             match = re.search(
                 r"(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
                 lines[index + 1],
                 re.IGNORECASE
             )
-
             if match:
                 amount = clean_amount(match.group(1))
-
                 if amount:
                     return amount
 
@@ -697,10 +563,8 @@ def extract_amount(text):
         r"(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
         re.IGNORECASE
     )
-
     for match in currency_pattern.finditer(text):
         amount = clean_amount(match.group(1))
-
         if amount:
             return amount
 
@@ -709,189 +573,142 @@ def extract_amount(text):
 
 
 # ==================================================
-# 17. PENDING FAILURE CASES
+# 13. PENDING FAILURE CASES
 # ==================================================
 
 PENDING_FAILURES = {}
 
 
 # ==================================================
-# 18. FAILURE SCREENSHOT HANDLER
+# 14. FAILURE + BUY RECORD SCREENSHOT HANDLER
 # ==================================================
 
 async def handle_failure_screenshot(update, context):
     message = update.effective_message
-
-    if not message or not message.photo:
-        return
-
     chat = update.effective_chat
-
-    if not chat or chat.id == WORKING_GROUP_ID:
-        return
-
-    if chat.type not in ("group", "supergroup"):
-        return
-
-    # Continue OCR if either screenshot module is enabled.
-    # BUY RECORD has its own independent toggle.
-    if not feature_enabled("failure_ocr") and not feature_enabled("buy_record"):
-        return
-
-    if await is_admin_or_owner(update, context):
-        return
-
-    caption_text = message.caption or ""
-    caption_category = get_normal_reply_category(caption_text)
-
-    has_failure_keyword = bool(
-        re.search(
-            r"\b(failure|failed|fail)\b",
-            caption_text,
-            re.IGNORECASE
-        )
-    )
-
-    # Normal SELL / WITHDRAW / PAYING captions are handled
-    # by the normal message handler, not by screenshot OCR.
-    if caption_category and not has_failure_keyword:
-        logger.info(
-            "Photo caption matched %s; skipping failure OCR.",
-            caption_category
-        )
-        return
-
     user = update.effective_user
 
+    if not message or not message.photo or not chat:
+        return
+    if chat.id == WORKING_GROUP_ID:
+        return
+    if chat.type not in ("group", "supergroup"):
+        return
+    if not feature_enabled():
+        logger.info("Screenshot ignored because MASTER BOT is OFF.")
+        return
+    if user and user.is_bot:
+        return
+
+    # IMPORTANT FIX:
+    # Do not reject screenshots from group admins/owner.
+    # Admin protection remains enabled for normal text auto-replies.
+    caption_text = message.caption or ""
+    caption_category = get_normal_reply_category(caption_text)
+    has_failure_keyword = bool(re.search(
+        r"\b(failure|failed|fail)\b", caption_text, re.IGNORECASE
+    ))
+
+    if caption_category and not has_failure_keyword:
+        logger.info("Photo caption matched %s; normal caption handler will process it.", caption_category)
+        return
+
     if not user:
+        logger.warning("Photo update has no effective user; cannot track original sender.")
+        await message.reply_text(
+            "I couldn't identify the sender of this screenshot. Please resend it."
+        )
         return
 
     try:
         photo = message.photo[-1]
         telegram_file = await context.bot.get_file(photo.file_id)
-        image_bytes = bytes(
-            await telegram_file.download_as_bytearray()
+        image_bytes = bytes(await telegram_file.download_as_bytearray())
+        logger.info(
+            "Screenshot downloaded. chat_id=%s user_id=%s message_id=%s size=%s",
+            chat.id, user.id, message.message_id, len(image_bytes)
         )
-
     except Exception:
         logger.exception("Screenshot download failed.")
+        await message.reply_text(
+            "Screenshot download failed. Please resend the image."
+        )
         return
 
     try:
         ocr_text = await asyncio.to_thread(run_ocr, image_bytes)
-
     except Exception:
-        logger.exception("Full screenshot OCR failed.")
+        logger.exception("Screenshot OCR failed.")
         await message.reply_text(
-            "Screenshot reading failed. Please try again."
+            "Screenshot reading failed. Please try a clearer image or try again later."
         )
         return
 
     combined_text = caption_text + "\n" + ocr_text
-
-    is_buy_record = bool(
-        re.search(r"buy\s*record", ocr_text, re.IGNORECASE)
-    )
-
-    # --------------------------------------------------
-    # BUY RECORD LIST LOGIC
-    # --------------------------------------------------
+    is_buy_record = bool(re.search(r"buy\s*record", ocr_text, re.IGNORECASE))
 
     if is_buy_record:
-        if not feature_enabled("buy_record"):
-            logger.info("BUY RECORD detection is OFF; screenshot ignored.")
-            return
-
-        logger.info("Buy Record screenshot detected.")
-
+        logger.info("BUY RECORD screenshot detected.")
         try:
-            top_text = await asyncio.to_thread(
-                run_top_order_ocr,
-                image_bytes
-            )
-
+            top_text = await asyncio.to_thread(run_top_order_ocr, image_bytes)
+            logger.info("BUY RECORD top OCR text: %s", top_text[:2000])
         except Exception:
-            logger.exception("Top order OCR failed.")
+            logger.exception("BUY RECORD top-order OCR failed.")
             await message.reply_text(
-                "Unable to read the top order. Please send a clearer screenshot."
+                "I detected the Buy Record screenshot but couldn't read the top order. Please send a clearer screenshot."
             )
             return
-
-        logger.info("Top order OCR text: %s", top_text[:2000])
 
         top_status = extract_top_order_status(top_text)
-        logger.info("BUY RECORD TOP STATUS: %s", top_status)
-
+        logger.info("BUY RECORD top status: %s", top_status)
         if top_status != "FAILURE":
+            logger.info("BUY RECORD ignored because top status is not FAILURE.")
             return
 
         amount = extract_amount(top_text)
-
         if amount is None:
             await message.reply_text(
-                "Unable to read the top order amount. "
-                "Please send a clearer screenshot."
+                "I detected a FAILURE order but couldn't read its amount. Please send a clearer screenshot."
             )
             return
 
         uid, _ = extract_identifiers(combined_text)
-
         if uid == "Not Found":
             await message.reply_text(
-                "Please Share Your 98pay Uid With Failure Screenshot."
+                "Please share your 98Pay UID with the Buy Record failure screenshot."
             )
             return
-
         order_number = "Not Required"
 
-    # --------------------------------------------------
-    # INDIVIDUAL FAILURE SCREENSHOT LOGIC
-    # --------------------------------------------------
-
     else:
-        if not feature_enabled("failure_ocr"):
-            logger.info("Individual FAILURE OCR is OFF; screenshot ignored.")
-            return
-
-        if not re.search(
-            r"\b(failure|failed|fail)\b",
-            combined_text,
-            re.IGNORECASE
-        ):
+        if not re.search(r"\b(failure|failed|fail)\b", combined_text, re.IGNORECASE):
+            logger.info("Screenshot OCR completed but no FAILURE keyword was found.")
             return
 
         uid, order_number = extract_identifiers(combined_text)
-
         if uid == "Not Found" and order_number == "Not Found":
             await message.reply_text(
-                "Please Share Your 98pay Uid Or 98pay Order Number With Failure Screenshot."
+                "Please share your 98Pay UID or 98Pay Order Number with the Failure screenshot."
             )
             return
 
         amount = extract_amount(ocr_text)
-
         if amount is None:
             await message.reply_text(
-                "Dear, we could not clearly read the transaction amount. "
-                "Please send a clearer Failure screenshot."
+                "Dear, I could not clearly read the transaction amount. Please send a clearer Failure screenshot."
             )
             return
 
-    # --------------------------------------------------
-    # FORWARD FAILURE TO WORKING GROUP
-    # --------------------------------------------------
-
     if is_buy_record:
-        caption = (
+        forward_caption = (
             "<b>KINDLY CHECK THIS</b>\n\n"
             f"UID: <code>{html.escape(uid)}</code>\n"
             "STATUS: FAILURE\n"
             f"AMOUNT: ₹{html.escape(amount)}\n\n"
             "● Paid But Not Received."
         )
-
     else:
-        caption = (
+        forward_caption = (
             "<b>KINDLY CHECK THIS</b>\n\n"
             f"UID: <code>{html.escape(uid)}</code>\n"
             f"ORDER NUMBER: <code>{html.escape(order_number)}</code>\n"
@@ -904,10 +721,9 @@ async def handle_failure_screenshot(update, context):
         forwarded = await context.bot.send_photo(
             chat_id=WORKING_GROUP_ID,
             photo=photo.file_id,
-            caption=caption,
+            caption=forward_caption,
             parse_mode=ParseMode.HTML
         )
-
         PENDING_FAILURES[forwarded.message_id] = {
             "source_chat_id": chat.id,
             "source_user_id": user.id,
@@ -916,60 +732,58 @@ async def handle_failure_screenshot(update, context):
             "order_number": order_number,
             "amount": amount,
         }
-
-        acknowledgement = (
-            "Don't worry, your order will be under checking. "
-            "It may take 1–2 hours. Don't panic.\n\n"
-            "Thanks for your patience 🙏\n\n"
-            "● 98Pay Team"
-        )
-
-        await message.reply_text(acknowledgement)
-
         logger.info(
-            "FAILURE forwarded successfully. UID=%s AMOUNT=%s BUY_RECORD=%s",
-            uid,
-            amount,
-            is_buy_record
+            "FAILURE screenshot forwarded. source_chat=%s source_message=%s working_message=%s",
+            chat.id, message.message_id, forwarded.message_id
         )
-
     except Exception:
-        logger.exception("Failure forwarding failed.")
+        logger.exception("Could not forward failure screenshot to Working Group.")
+        await message.reply_text(
+            "Your screenshot was read, but forwarding to the Working Group failed. Please try again later."
+        )
+        return
+
+    acknowledgement = (
+        "Don't worry, your order will be under checking. "
+        "It may take 1–2 hours. Don't panic.\n\n"
+        "Thanks for your patience 🙏\n\n"
+        "● 98Pay Team"
+    )
+    try:
+        await message.reply_text(acknowledgement)
+    except Exception:
+        logger.exception("Screenshot forwarded, but acknowledgement could not be sent.")
 
 
 # ==================================================
-# 19. WORKING GROUP STAFF REPLY
+# 15. WORKING GROUP STAFF REPLY
 # ==================================================
 
 async def handle_staff_reply(update, context):
     message = update.effective_message
+    chat = update.effective_chat
 
-    if not message or not message.reply_to_message:
+    if not message or not message.reply_to_message or not chat:
         return
-
-    if update.effective_chat.id != WORKING_GROUP_ID:
+    if chat.id != WORKING_GROUP_ID:
         return
-
-    if not feature_enabled("staff_forward"):
+    if not feature_enabled():
+        return
+    if not message.text:
         return
 
     replied_message_id = message.reply_to_message.message_id
     case = PENDING_FAILURES.get(replied_message_id)
-
     if not case:
-        return
-
-    if not message.text:
+        logger.info("Staff reply ignored: no pending case found for message %s.", replied_message_id)
         return
 
     tech_reply = message.text.strip()
-
     if not tech_reply:
         return
 
     user_id = case["source_user_id"]
     mention = f'<a href="tg://user?id={user_id}">Original User</a>'
-
     result_message = (
         "YOUR FAILURE PAYING CHECKED\n\n"
         f"UID: {html.escape(case['uid'])}\n"
@@ -987,142 +801,94 @@ async def handle_staff_reply(update, context):
             parse_mode=ParseMode.HTML,
             reply_to_message_id=case["source_message_id"]
         )
-
         PENDING_FAILURES.pop(replied_message_id, None)
         logger.info("Staff reply delivered to original group.")
-
     except Exception:
-        logger.exception("Could not deliver staff reply.")
+        logger.exception("Could not deliver staff reply to original group.")
 
 
 # ==================================================
-# 20. NORMAL TEXT + PHOTO CAPTION HANDLER
+# 16. NORMAL TEXT + PHOTO CAPTION HANDLER
 # ==================================================
 
 async def handle_message(update, context):
     message_obj = update.effective_message
-
-    if not message_obj:
-        return
-
-    if update.effective_user and update.effective_user.is_bot:
-        return
-
     chat = update.effective_chat
+    user = update.effective_user
 
-    if not chat or chat.id == WORKING_GROUP_ID:
+    if not message_obj or not chat:
+        return
+    if user and user.is_bot:
+        return
+    if chat.id == WORKING_GROUP_ID:
+        return
+    if not feature_enabled():
         return
 
+    # Photo captions are handled here for SELL/WITHDRAW/PAYING.
+    # Admin protection applies to normal auto-replies.
     if await is_admin_or_owner(update, context):
         return
 
-    message_text = (
-        message_obj.text
-        or message_obj.caption
-        or ""
-    ).strip()
-
-    # Photo without caption/text is ignored.
+    message_text = (message_obj.text or message_obj.caption or "").strip()
     if not message_text:
         return
 
     category = get_normal_reply_category(message_text)
 
     if category == "PAYING":
-        if not feature_enabled("paying"):
-            return
-
         reply = random.choice(PAYING_REPLIES)
-
     elif category == "BOTH":
-        sell_on = feature_enabled("sell")
-        withdraw_on = feature_enabled("withdraw")
-
-        if sell_on and withdraw_on:
-            reply = (
-                "Dear, please tell us whether your issue is related "
-                "to selling or withdrawal so we can guide you correctly."
-            )
-        elif sell_on:
-            reply = random.choice(SELL_REPLIES)
-        elif withdraw_on:
-            reply = random.choice(WITHDRAW_REPLIES)
-        else:
-            return
-
+        reply = (
+            "Dear, please tell us whether your issue is related "
+            "to selling or withdrawal so we can guide you correctly."
+        )
     elif category == "WITHDRAW":
-        if not feature_enabled("withdraw"):
-            return
-
         reply = random.choice(WITHDRAW_REPLIES)
-
     elif category == "SELL":
-        if not feature_enabled("sell"):
-            return
-
         reply = random.choice(SELL_REPLIES)
-
     else:
         return
 
     try:
         await message_obj.reply_text(reply)
         logger.info("Normal %s reply sent successfully.", category)
-
     except Exception:
         logger.exception("Normal message reply failed.")
 
 
 # ==================================================
-# 21. BOT START
+# 17. BOT START
 # ==================================================
 
 def main():
     if not BOT_TOKEN:
         raise ValueError("BOT_TOKEN environment variable is missing.")
-
     if not OCR_API_KEY:
-        raise ValueError("OCR_API_KEY environment variable is missing.")
+        logger.warning("OCR_API_KEY is missing. OCR screenshot processing will not work.")
 
     start_health_server()
-
     app = Application.builder().token(BOT_TOKEN).build()
 
-    # Owner-only control panel.
+    app.add_handler(CommandHandler("control", control_command), group=0)
     app.add_handler(
-        CommandHandler("control", control_command),
+        CallbackQueryHandler(control_callback, pattern=r"^toggle:master$"),
         group=0
     )
 
-    app.add_handler(
-        CallbackQueryHandler(
-            control_callback,
-            pattern=r"^toggle:master$"
-        ),
-        group=0
-    )
-
-    # Working Group staff replies.
     app.add_handler(
         MessageHandler(
-            filters.Chat(WORKING_GROUP_ID)
-            & filters.REPLY
-            & ~filters.COMMAND,
+            filters.Chat(WORKING_GROUP_ID) & filters.REPLY & ~filters.COMMAND,
             handle_staff_reply
         ),
         group=1
     )
 
-    # All photo screenshots.
     app.add_handler(
-        MessageHandler(
-            filters.PHOTO,
-            handle_failure_screenshot
-        ),
+        MessageHandler(filters.PHOTO, handle_failure_screenshot),
         group=2
     )
 
-    # Normal text messages AND photo captions.
     app.add_handler(
         MessageHandler(
             (filters.TEXT & ~filters.COMMAND)
@@ -1132,7 +898,8 @@ def main():
         group=3
     )
 
-    logger.info("98Pay Bot started successfully.")
+    logger.info("SHERU-KING started. MASTER=%s", SETTINGS["master"])
+    # Discard old queued Telegram updates after every restart.
     app.run_polling(drop_pending_updates=True)
 
 
