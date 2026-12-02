@@ -14,7 +14,7 @@ from pathlib import Path
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
@@ -875,44 +875,15 @@ async def process_failure_screenshot(update, context, album_messages=None):
     )
 
     try:
-        album_media = []
-        for index, album_message in enumerate(album_messages):
-            if not album_message.photo:
-                continue
-            media_kwargs = {"media": album_message.photo[-1].file_id}
-            if index == 0:
-                media_kwargs["caption"] = forward_caption
-                media_kwargs["parse_mode"] = ParseMode.HTML
-            album_media.append(InputMediaPhoto(**media_kwargs))
-
-        if len(album_media) > 1:
-            forwarded_messages = await context.bot.send_media_group(
-                chat_id=WORKING_GROUP_ID,
-                media=album_media
-            )
-            forwarded = forwarded_messages[0]
-        else:
-            forwarded = await context.bot.send_photo(
-                chat_id=WORKING_GROUP_ID,
-                photo=photo.file_id,
-                caption=forward_caption,
-                parse_mode=ParseMode.HTML
-            )
-            forwarded_messages = [forwarded]
-
-        # Forward the user's separately sent UID/Order Number messages too.
-        for item in recent_id_messages:
-            try:
-                await context.bot.copy_message(
-                    chat_id=WORKING_GROUP_ID,
-                    from_chat_id=chat.id,
-                    message_id=item["message_id"]
-                )
-            except Exception:
-                logger.exception(
-                    "Could not copy related ID message %s to Working Group.",
-                    item["message_id"]
-                )
+        # Send ONLY one screenshot message to the Working Group.
+        # If the user sent an album, use its first photo and do not send
+        # the remaining album items or copy the user's separate ID messages.
+        forwarded = await context.bot.send_photo(
+            chat_id=WORKING_GROUP_ID,
+            photo=photo.file_id,
+            caption=forward_caption,
+            parse_mode=ParseMode.HTML
+        )
 
         case_data = {
             "source_chat_id": chat.id,
@@ -922,8 +893,7 @@ async def process_failure_screenshot(update, context, album_messages=None):
             "order_number": order_number,
             "amount": amount,
         }
-        for forwarded_item in forwarded_messages:
-            PENDING_FAILURES[str(forwarded_item.message_id)] = case_data
+        PENDING_FAILURES[str(forwarded.message_id)] = case_data
         save_pending_failures()
         logger.info(
             "FAILURE screenshot forwarded. source_chat=%s source_message=%s working_message=%s",
