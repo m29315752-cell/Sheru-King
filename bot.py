@@ -1327,7 +1327,7 @@ def main():
     # Moderation runs before normal handlers; edits are also checked.
     app.add_handler(
         MessageHandler(
-            (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.DOCUMENT | filters.ANIMATION)
+            (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.ANIMATION)
             & ~filters.COMMAND,
             handle_anti_abuse
         ),
