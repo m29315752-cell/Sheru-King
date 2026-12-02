@@ -344,12 +344,9 @@ ORDER_PATTERN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{24}(?![A-Za-z0-9])")
 
 
 def valid_identifier(value):
-    return (
-        value.isalnum()
-        and any(c.isdigit() for c in value)
-        and any(c.islower() for c in value)
-        and any(c.isupper() for c in value)
-    )
+    # Exact length is enforced by UID_PATTERN / ORDER_PATTERN.
+    # Letters-only and letters+numbers are valid; numbers-only are not.
+    return bool(value and value.isalnum() and any(c.isalpha() for c in value))
 
 
 def extract_identifiers(text):
@@ -576,7 +573,35 @@ def extract_amount(text):
 # 13. PENDING FAILURE CASES
 # ==================================================
 
-PENDING_FAILURES = {}
+PENDING_FAILURES_FILE = Path(os.getenv("PENDING_FAILURES_FILE", "pending_failures.json"))
+
+
+def load_pending_failures():
+    try:
+        if PENDING_FAILURES_FILE.exists():
+            with PENDING_FAILURES_FILE.open("r", encoding="utf-8") as file:
+                data = json.load(file)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        logger.exception("Could not load saved FAILURE reply mappings.")
+    return {}
+
+
+def save_pending_failures():
+    try:
+        PENDING_FAILURES_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = PENDING_FAILURES_FILE.with_suffix(".tmp")
+        with temp_path.open("w", encoding="utf-8") as file:
+            json.dump(PENDING_FAILURES, file, ensure_ascii=False, indent=2)
+        temp_path.replace(PENDING_FAILURES_FILE)
+        return True
+    except Exception:
+        logger.exception("Could not save FAILURE reply mappings.")
+        return False
+
+
+PENDING_FAILURES = load_pending_failures()
 
 
 # ==================================================
@@ -664,58 +689,49 @@ async def handle_failure_screenshot(update, context):
         if top_status != "FAILURE":
             logger.info("BUY RECORD ignored because top status is not FAILURE.")
             return
-
         amount = extract_amount(top_text)
-        if amount is None:
-            await message.reply_text(
-                "I detected a FAILURE order but couldn't read its amount. Please send a clearer screenshot."
-            )
-            return
-
-        uid, _ = extract_identifiers(combined_text)
-        if uid == "Not Found":
-            await message.reply_text(
-                "Please share your 98Pay UID with the Buy Record failure screenshot."
-            )
-            return
-        order_number = "Not Required"
-
     else:
         if not re.search(r"\b(failure|failed|fail)\b", combined_text, re.IGNORECASE):
             logger.info("Screenshot OCR completed but no FAILURE keyword was found.")
             return
-
-        uid, order_number = extract_identifiers(combined_text)
-        if uid == "Not Found" and order_number == "Not Found":
-            await message.reply_text(
-                "Please share your 98Pay UID or 98Pay Order Number with the Failure screenshot."
-            )
-            return
-
         amount = extract_amount(ocr_text)
-        if amount is None:
-            await message.reply_text(
-                "Dear, I could not clearly read the transaction amount. Please send a clearer Failure screenshot."
-            )
-            return
 
-    if is_buy_record:
-        forward_caption = (
-            "<b>KINDLY CHECK THIS</b>\n\n"
-            f"UID: <code>{html.escape(uid)}</code>\n"
-            "STATUS: FAILURE\n"
-            f"AMOUNT: ₹{html.escape(amount)}\n\n"
-            "● Paid But Not Received."
+    # Both identifiers are mandatory for EVERY FAILURE screenshot,
+    # including Buy Record FAILURE screenshots.
+    uid, order_number = extract_identifiers(combined_text)
+    has_uid = uid != "Not Found"
+    has_order = order_number != "Not Found"
+
+    if not has_uid and not has_order:
+        await message.reply_text(
+            "Dear, please send the FAILURE screenshot with both UID (8 characters) and Order Number (24 characters). Both are mandatory for verification."
         )
-    else:
-        forward_caption = (
-            "<b>KINDLY CHECK THIS</b>\n\n"
-            f"UID: <code>{html.escape(uid)}</code>\n"
-            f"ORDER NUMBER: <code>{html.escape(order_number)}</code>\n"
-            "STATUS: FAILURE\n"
-            f"AMOUNT: ₹{html.escape(amount)}\n\n"
-            "● Paid But Not Received."
+        return
+    if has_uid and not has_order:
+        await message.reply_text(
+            "Dear, Order Number (24 characters) is also required along with your UID. Please resend the FAILURE screenshot with both UID and Order Number details."
         )
+        return
+    if has_order and not has_uid:
+        await message.reply_text(
+            "Dear, 98Pay UID is also required along with your Order Number. Please resend the FAILURE screenshot with both UID and Order Number details."
+        )
+        return
+
+    if amount is None:
+        await message.reply_text(
+            "Dear, I could not clearly read the transaction amount. Please send a clearer FAILURE screenshot."
+        )
+        return
+
+    forward_caption = (
+        "<b>YOUR FAILURE PAYMENT CHECK</b>\n\n"
+        f"UID: <code>{html.escape(uid)}</code>\n"
+        f"ORDER NUMBER: <code>{html.escape(order_number)}</code>\n"
+        "STATUS: FAILURE\n"
+        f"AMOUNT: ₹{html.escape(amount)}\n\n"
+        "● 98Pay Support"
+    )
 
     try:
         forwarded = await context.bot.send_photo(
@@ -724,7 +740,7 @@ async def handle_failure_screenshot(update, context):
             caption=forward_caption,
             parse_mode=ParseMode.HTML
         )
-        PENDING_FAILURES[forwarded.message_id] = {
+        PENDING_FAILURES[str(forwarded.message_id)] = {
             "source_chat_id": chat.id,
             "source_user_id": user.id,
             "source_message_id": message.message_id,
@@ -732,6 +748,7 @@ async def handle_failure_screenshot(update, context):
             "order_number": order_number,
             "amount": amount,
         }
+        save_pending_failures()
         logger.info(
             "FAILURE screenshot forwarded. source_chat=%s source_message=%s working_message=%s",
             chat.id, message.message_id, forwarded.message_id
@@ -744,10 +761,10 @@ async def handle_failure_screenshot(update, context):
         return
 
     acknowledgement = (
-        "Don't worry, your order will be under checking. "
-        "It may take 1–2 hours. Don't panic.\n\n"
-        "Thanks for your patience 🙏\n\n"
-        "● 98Pay Team"
+        "✅ FAILURE SCREENSHOT RECEIVED\n\n"
+        "Dear, don't worry! Both UID and Order Number have been verified. "
+        "Your case is being forwarded to our technical team for checking. "
+        "Please allow 1–2 hours."
     )
     try:
         await message.reply_text(acknowledgement)
@@ -769,29 +786,33 @@ async def handle_staff_reply(update, context):
         return
     if not feature_enabled():
         return
-    if not message.text:
+    if update.effective_user and update.effective_user.is_bot:
         return
 
-    replied_message_id = message.reply_to_message.message_id
-    case = PENDING_FAILURES.get(replied_message_id)
-    if not case:
-        logger.info("Staff reply ignored: no pending case found for message %s.", replied_message_id)
-        return
-
-    tech_reply = message.text.strip()
+    # Accept a text reply or a photo/document caption from staff.
+    tech_reply = (message.text or message.caption or "").strip()
     if not tech_reply:
         return
 
+    replied_message_id = str(message.reply_to_message.message_id)
+    case = PENDING_FAILURES.get(replied_message_id)
+    if not case:
+        logger.info(
+            "Staff reply ignored: no saved FAILURE case for working message %s.",
+            replied_message_id
+        )
+        return
+
     user_id = case["source_user_id"]
-    mention = f'<a href="tg://user?id={user_id}">Original User</a>'
+    mention = f'<a href="tg://user?id={user_id}">User</a>'
     result_message = (
-        "YOUR FAILURE PAYING CHECKED\n\n"
-        f"UID: {html.escape(case['uid'])}\n"
-        f"AMOUNT: ₹{html.escape(case['amount'])}\n"
+        "⚠️ YOUR FAILURE PAYING CHECKED\n\n"
+        f"{mention}\n\n"
+        f"UID: {html.escape(str(case['uid']))}\n"
+        f"AMOUNT: ₹{html.escape(str(case['amount']))}\n"
         "STATUS: FAILURE\n"
         f"TECH TEAM REPLY: {html.escape(tech_reply)}\n\n"
-        "● 98pay support\n\n"
-        f"{mention}"
+        "● 98Pay Support"
     )
 
     try:
@@ -801,8 +822,12 @@ async def handle_staff_reply(update, context):
             parse_mode=ParseMode.HTML,
             reply_to_message_id=case["source_message_id"]
         )
-        PENDING_FAILURES.pop(replied_message_id, None)
-        logger.info("Staff reply delivered to original group.")
+        # Keep the mapping so additional staff replies to the same forwarded
+        # FAILURE message can also reach the original user.
+        logger.info(
+            "Staff reply delivered. working_message=%s source_message=%s",
+            replied_message_id, case["source_message_id"]
+        )
     except Exception:
         logger.exception("Could not deliver staff reply to original group.")
 
