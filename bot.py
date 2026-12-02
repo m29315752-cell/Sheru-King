@@ -8,6 +8,7 @@ import asyncio
 import threading
 import io
 import requests
+import time
 
 from pathlib import Path
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
@@ -350,40 +351,80 @@ def valid_identifier(value):
 
 
 def extract_identifiers(text):
-    """Extract complete UID (8 chars) and Order Number (24 chars).
-
-    Punctuation such as :, =, commas, and hyphens is treated only as a
-    separator, never as part of an identifier. Labels are preferred; exact
-    length fallback supports OCR that omits a field label.
+    """
+    Strict label-based extraction.
+    UID is accepted only after UID/User ID label.
+    Order number is accepted only after Order No./Order Number label.
+    No unlabelled fallback is used, so chunks of a long order number
+    can never be mistaken for an 8-character UID.
     """
     if not text:
         return "Not Found", "Not Found"
 
     def labelled_values(label_pattern, length):
         pattern = re.compile(
-            rf"\b{label_pattern}\b\s*[:=,\-]?\s*([A-Za-z0-9]{{{length}}})(?![A-Za-z0-9])",
-            re.IGNORECASE,
+            rf"(?<![A-Za-z0-9])(?:{label_pattern})"
+            rf"\s*[:=,\-]?\s*([A-Za-z0-9]{{{length}}})(?![A-Za-z0-9])",
+            re.IGNORECASE
         )
-        found = []
+        values = []
         for match in pattern.finditer(text):
             value = match.group(1)
-            if valid_identifier(value) and value not in found:
-                found.append(value)
-        return found
+            if valid_identifier(value) and value not in values:
+                values.append(value)
+        return values
 
-    uids = labelled_values(r"(?:98\s*pay\s*)?(?:uid|user\s*id)", 8)
-    orders = labelled_values(r"order\s*(?:no\.?|number|id)", 24)
-
-    # Fallback for OCR text where the label is missing or misread.
-    if not uids:
-        uids = [v for v in UID_PATTERN.findall(text) if valid_identifier(v)]
-    if not orders:
-        orders = [v for v in ORDER_PATTERN.findall(text) if valid_identifier(v)]
+    uid_values = labelled_values(r"(?:98\s*pay\s*)?(?:uid|user\s*id)", 8)
+    order_values = labelled_values(r"order\s*(?:no\.?|number|id)", 24)
 
     return (
-        ", ".join(dict.fromkeys(uids)) if uids else "Not Found",
-        ", ".join(dict.fromkeys(orders)) if orders else "Not Found",
+        ", ".join(uid_values) if uid_values else "Not Found",
+        ", ".join(order_values) if order_values else "Not Found"
     )
+
+
+# Keep recent, explicitly labelled UID/Order messages so the screenshot
+# and the user's separate ID messages can be sent together to the work group.
+RECENT_ID_MESSAGES = {}
+ID_MESSAGE_WINDOW_SECONDS = 600
+
+
+def remember_id_message(message, chat, user):
+    if not message or not chat or not user:
+        return
+    text = (message.text or message.caption or "").strip()
+    if not text:
+        return
+    uid, order = extract_identifiers(text)
+    if uid == "Not Found" and order == "Not Found":
+        return
+
+    key = f"{chat.id}:{user.id}"
+    now = time.time()
+    old_items = RECENT_ID_MESSAGES.get(key, [])
+    old_items = [
+        item for item in old_items
+        if now - item["timestamp"] <= ID_MESSAGE_WINDOW_SECONDS
+    ]
+    old_items.append({
+        "message_id": message.message_id,
+        "text": text,
+        "timestamp": now,
+        "uid": uid,
+        "order_number": order,
+    })
+    RECENT_ID_MESSAGES[key] = old_items[-10:]
+
+
+def get_recent_id_context(chat_id, user_id):
+    key = f"{chat_id}:{user_id}"
+    now = time.time()
+    items = [
+        item for item in RECENT_ID_MESSAGES.get(key, [])
+        if now - item["timestamp"] <= ID_MESSAGE_WINDOW_SECONDS
+    ]
+    RECENT_ID_MESSAGES[key] = items
+    return items
 
 
 # ==================================================
@@ -692,7 +733,9 @@ async def handle_failure_screenshot(update, context):
         )
         return
 
-    combined_text = caption_text + "\n" + ocr_text
+    recent_id_messages = get_recent_id_context(chat.id, user.id)
+    recent_id_text = "\n".join(item["text"] for item in recent_id_messages)
+    combined_text = caption_text + "\n" + recent_id_text + "\n" + ocr_text
     is_buy_record = bool(re.search(r"buy\s*record", ocr_text, re.IGNORECASE))
 
     if is_buy_record:
@@ -781,6 +824,21 @@ async def handle_failure_screenshot(update, context):
             caption=forward_caption,
             parse_mode=ParseMode.HTML
         )
+
+        # Forward the user's separately sent UID/Order Number messages too.
+        for item in recent_id_messages:
+            try:
+                await context.bot.copy_message(
+                    chat_id=WORKING_GROUP_ID,
+                    from_chat_id=chat.id,
+                    message_id=item["message_id"]
+                )
+            except Exception:
+                logger.exception(
+                    "Could not copy related ID message %s to Working Group.",
+                    item["message_id"]
+                )
+
         PENDING_FAILURES[str(forwarded.message_id)] = {
             "source_chat_id": chat.id,
             "source_user_id": user.id,
@@ -893,6 +951,11 @@ async def handle_message(update, context):
     if not feature_enabled():
         return
 
+    # Remember explicitly labelled UID/Order messages so they can be
+    # associated with the user's FAILURE screenshot sent shortly afterward.
+    if message_obj.text and user and chat.type in ("group", "supergroup"):
+        remember_id_message(message_obj, chat, user)
+
     # Photo captions are handled here for SELL/WITHDRAW/PAYING.
     # Admin protection applies to normal auto-replies.
     if await is_admin_or_owner(update, context):
@@ -900,6 +963,10 @@ async def handle_message(update, context):
 
     message_text = (message_obj.text or message_obj.caption or "").strip()
     if not message_text:
+        return
+
+    # Identifier-only messages are context for FAILURE screenshot verification.
+    if re.search(r"\b(?:uid|user\s*id|order\s*(?:no\.?|number|id))\b", message_text, re.IGNORECASE):
         return
 
     category = get_normal_reply_category(message_text)
