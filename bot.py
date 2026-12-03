@@ -38,7 +38,7 @@ WORKING_GROUP_ID = -1003745385592
 OCR_API_URL = "https://api.ocr.space/parse/image"
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE", "bot_settings.json"))
 
-DEFAULT_SETTINGS = {"master": True, "promo_chat_id": None}
+DEFAULT_SETTINGS = {"master": True, "promo_chat_ids": []}
 PROMO_INTERVAL_SECONDS = 300
 PROMO_URL = "https://page.98pay.in/land/index.html?st=invite&inviteCode=amNCVqPV&sst=team"
 
@@ -62,9 +62,17 @@ def load_settings():
             if isinstance(saved, dict) and isinstance(saved.get("master"), bool):
                 settings["master"] = saved["master"]
             if isinstance(saved, dict):
-                promo_chat_id = saved.get("promo_chat_id")
-                if isinstance(promo_chat_id, int):
-                    settings["promo_chat_id"] = promo_chat_id
+                # Load the multi-group list; migrate the older single-group setting.
+                promo_chat_ids = saved.get("promo_chat_ids", [])
+                if isinstance(promo_chat_ids, list):
+                    settings["promo_chat_ids"] = list(dict.fromkeys(
+                        item for item in promo_chat_ids
+                        if isinstance(item, int) and item != WORKING_GROUP_ID
+                    ))
+                legacy_chat_id = saved.get("promo_chat_id")
+                if isinstance(legacy_chat_id, int) and legacy_chat_id != WORKING_GROUP_ID:
+                    if legacy_chat_id not in settings["promo_chat_ids"]:
+                        settings["promo_chat_ids"].append(legacy_chat_id)
     except Exception:
         logger.exception("Could not load settings; using default settings.")
     return settings
@@ -1343,7 +1351,7 @@ PROMO_KEYBOARD = InlineKeyboardMarkup([
 
 
 async def set_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Owner runs /setpromo inside the group where promotions should appear."""
+    """Owner registers the current group for recurring 98Pay promotions."""
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
@@ -1352,17 +1360,21 @@ async def set_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not chat or chat.type not in ("group", "supergroup"):
         if message:
-            await message.reply_text("Please run /setpromo inside the target group.")
+            await message.reply_text("Please run /setpromo inside each target group.")
         return
     if chat.id == WORKING_GROUP_ID:
-        await message.reply_text("Please run /setpromo in the main members group, not the staff Working Group.")
+        await message.reply_text("The technical Working Group is excluded from automatic promotions.")
         return
 
-    SETTINGS["promo_chat_id"] = chat.id
+    promo_chat_ids = SETTINGS.setdefault("promo_chat_ids", [])
+    if chat.id not in promo_chat_ids:
+        promo_chat_ids.append(chat.id)
     if save_settings():
         await message.reply_text(
-            "✅ <b>98Pay promotion is configured for this group.</b>\n\n"
-            "Sheru-King will post the DOWNLOAD 98PAY message every 5 minutes.",
+            "✅ <b>This group is registered for 98Pay promotions.</b>\n\n"
+            "Sheru-King will post DOWNLOAD 98PAY every 5 minutes in all registered groups.\n"
+            f"📋 Registered groups: <b>{len(promo_chat_ids)}</b>\n\n"
+            "To stop promotions in this group, use /stoppromo.",
             parse_mode=ParseMode.HTML
         )
     else:
@@ -1370,33 +1382,56 @@ async def set_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def stop_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.effective_user or update.effective_user.id != OWNER_ID:
+    """Owner unregisters only the current group from recurring promotions."""
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+
+    if not user or user.id != OWNER_ID:
         return
-    SETTINGS["promo_chat_id"] = None
+    if not chat or chat.type not in ("group", "supergroup"):
+        if message:
+            await message.reply_text("Please run /stoppromo inside the group you want to unregister.")
+        return
+    if chat.id == WORKING_GROUP_ID:
+        await message.reply_text("The technical Working Group is already excluded.")
+        return
+
+    promo_chat_ids = SETTINGS.setdefault("promo_chat_ids", [])
+    if chat.id in promo_chat_ids:
+        promo_chat_ids.remove(chat.id)
     if save_settings():
-        await update.effective_message.reply_text("🛑 Automatic 98Pay promotions have been stopped.")
+        await message.reply_text(
+            "🛑 Automatic 98Pay promotions are now OFF in this group.\n"
+            f"📋 Remaining registered groups: <b>{len(promo_chat_ids)}</b>",
+            parse_mode=ParseMode.HTML
+        )
     else:
-        await update.effective_message.reply_text("⚠️ Could not save the setting. Please check Render logs.")
+        await message.reply_text("⚠️ Could not save the setting. Please check Render logs.")
 
 
 async def automatic_promo_loop(application: Application):
-    """Send one promotional post every 300 seconds while the master switch is ON."""
+    """Send the promotion every 5 minutes to every registered group."""
     while True:
         await asyncio.sleep(PROMO_INTERVAL_SECONDS)
-        target_chat_id = SETTINGS.get("promo_chat_id")
-        if not SETTINGS.get("master", True) or not target_chat_id:
+        if not SETTINGS.get("master", True):
             continue
-        try:
-            await application.bot.send_message(
-                chat_id=target_chat_id,
-                text=PROMO_MESSAGE,
-                parse_mode=ParseMode.HTML,
-                reply_markup=PROMO_KEYBOARD,
-                disable_web_page_preview=True
-            )
-            logger.info("Scheduled 98Pay promotion sent to group %s.", target_chat_id)
-        except Exception:
-            logger.exception("Scheduled 98Pay promotion failed for group %s.", target_chat_id)
+
+        target_chat_ids = list(SETTINGS.get("promo_chat_ids", []))
+        for target_chat_id in target_chat_ids:
+            if target_chat_id == WORKING_GROUP_ID:
+                continue
+            try:
+                await application.bot.send_message(
+                    chat_id=target_chat_id,
+                    text=PROMO_MESSAGE,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=PROMO_KEYBOARD,
+                    disable_web_page_preview=True
+                )
+                logger.info("Scheduled 98Pay promotion sent to group %s.", target_chat_id)
+            except Exception as exc:
+                logger.exception("Scheduled 98Pay promotion failed for group %s: %s", target_chat_id, exc)
 
 
 async def start_background_promo(application: Application):
@@ -1466,7 +1501,7 @@ def main():
         group=3
     )
 
-    logger.info("SHERU-KING started. MASTER=%s PROMO_GROUP=%s", SETTINGS["master"], SETTINGS.get("promo_chat_id"))
+    logger.info("SHERU-KING started. MASTER=%s PROMO_GROUPS=%s", SETTINGS["master"], SETTINGS.get("promo_chat_ids", []))
     # Discard old queued Telegram updates after every restart.
     app.run_polling(drop_pending_updates=True)
 
