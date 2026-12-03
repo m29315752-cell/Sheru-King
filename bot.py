@@ -1281,6 +1281,15 @@ async def handle_anti_abuse(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else DM_WARNING_MESSAGES[strikes]
     )
 
+    # Mention the exact member whose violating message was deleted.
+    user_display_name = html.escape(user.full_name or "Group member")
+    user_mention = f'<a href="tg://user?id={user.id}">{user_display_name}</a>'
+    heading, separator, remaining_text = warning_text.partition("\n\n")
+    if separator:
+        warning_text = f"{heading}\n\n👤 {user_mention}\n\n{remaining_text}"
+    else:
+        warning_text = f"👤 {user_mention}\n\n{warning_text}"
+
     if strikes >= 3:
         try:
             await context.bot.ban_chat_member(
