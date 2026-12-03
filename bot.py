@@ -38,7 +38,7 @@ WORKING_GROUP_ID = -1003745385592
 OCR_API_URL = "https://api.ocr.space/parse/image"
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE", "bot_settings.json"))
 
-DEFAULT_SETTINGS = {"master": True, "promo_chat_ids": []}
+DEFAULT_SETTINGS = {"master": True, "promo_chat_id": None}
 PROMO_INTERVAL_SECONDS = 300
 PROMO_URL = "https://page.98pay.in/land/index.html?st=invite&inviteCode=amNCVqPV&sst=team"
 
@@ -62,17 +62,9 @@ def load_settings():
             if isinstance(saved, dict) and isinstance(saved.get("master"), bool):
                 settings["master"] = saved["master"]
             if isinstance(saved, dict):
-                # Load the multi-group list; migrate the older single-group setting.
-                promo_chat_ids = saved.get("promo_chat_ids", [])
-                if isinstance(promo_chat_ids, list):
-                    settings["promo_chat_ids"] = list(dict.fromkeys(
-                        item for item in promo_chat_ids
-                        if isinstance(item, int) and item != WORKING_GROUP_ID
-                    ))
-                legacy_chat_id = saved.get("promo_chat_id")
-                if isinstance(legacy_chat_id, int) and legacy_chat_id != WORKING_GROUP_ID:
-                    if legacy_chat_id not in settings["promo_chat_ids"]:
-                        settings["promo_chat_ids"].append(legacy_chat_id)
+                promo_chat_id = saved.get("promo_chat_id")
+                if isinstance(promo_chat_id, int):
+                    settings["promo_chat_id"] = promo_chat_id
     except Exception:
         logger.exception("Could not load settings; using default settings.")
     return settings
@@ -359,45 +351,88 @@ ORDER_PATTERN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{24}(?![A-Za-z0-9])")
 
 
 def valid_identifier(value):
-    # Exact length is enforced by UID_PATTERN / ORDER_PATTERN.
-    # Letters-only and letters+numbers are valid; numbers-only are not.
-    return bool(value and value.isalnum() and any(c.isalpha() for c in value))
+    """Identifiers must have exact length at call-site and contain a letter."""
+    return bool(value and value.isascii() and value.isalnum() and any(c.isalpha() for c in value))
+
+
+def _clean_ocr_identifier(raw, expected_length):
+    """Join OCR line-wrap spaces/hyphens, but never guess missing characters."""
+    if not raw:
+        return None
+    candidate = re.sub(r"[\s\u00a0]+", "", raw)
+    # A dash may be an OCR separator inside a copied ID, not part of the ID.
+    candidate = candidate.replace("-", "")
+    candidate = re.sub(r"[^A-Za-z0-9]", "", candidate)
+    if len(candidate) != expected_length or not valid_identifier(candidate):
+        return None
+    return candidate
 
 
 def extract_identifiers(text):
-    """
-    Extract identifiers by their labels.
-    Accepted UID labels: UID, User ID, or ID (for messages like Id-Rm50EuCc).
-    Accepted order labels: Order No, Order Number, or Order ID.
-    The Order ID field is removed before generic ID/UID detection so its
-    first 8 characters can never be misclassified as a UID.
+    """Label-first extraction. Order fields are removed before UID scanning.
+
+    Supports OCR variants such as 'Oder no', 'Order id-', 'Uid: Id-XXXXXXX',
+    line-wrapped IDs, and labels with punctuation. It deliberately does not
+    infer an ID from an arbitrary 8/24-character substring.
     """
     if not text:
         return "Not Found", "Not Found"
 
-    def valid_values(pattern, source):
-        values = []
-        for match in pattern.finditer(source):
-            value = match.group(1)
-            if valid_identifier(value) and value not in values:
-                values.append(value)
-        return values
+    normalized = (text or "").replace("\u00a0", " ")
+    normalized = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
 
-    order_pattern = re.compile(
-        r"(?<![A-Za-z0-9])Order\s*(?:No\.?|Number|ID)"
-        r"\s*[:=,\-]?\s*([A-Za-z0-9]{24})(?![A-Za-z0-9])",
-        re.IGNORECASE
+    # Order label variants: Order No/Number/ID, OCR's common 'Oder' typo,
+    # and compact spellings such as OrderNo.
+    order_label = re.compile(
+        r"(?i)(?<![A-Za-z0-9])(?:order|oder|ord(?:er)?)[\s._-]*"
+        r"(?:no\.?|number|num|id)(?=\s|[:=,#-]|$)\s*[:=,#-]*\s*"
+        r"((?:[A-Za-z0-9][\s\-]*){20,24})"
     )
-    order_values = valid_values(order_pattern, text)
-    uid_source = order_pattern.sub(" ", text)
+    order_values = []
+    order_spans = []
+    for match in order_label.finditer(normalized):
+        raw = match.group(1)
+        # Stop at a new field label or sentence boundary; preserve only ID chars.
+        raw = re.split(
+            r"(?i)\b(?:uid|user\s*id|amount|payment|status|failure|failed|success|reward|receive|created\s*time|oder|order)\b",
+            raw
+        )[0]
+        value = _clean_ocr_identifier(raw, 24)
+        if value and value not in order_values:
+            order_values.append(value)
+            order_spans.append(match.span())
 
-    uid_pattern = re.compile(
-        r"(?<![A-Za-z0-9])(?:98\s*pay\s*)?"
-        r"(?:UID|User\s*ID|ID)"
-        r"\s*[:=,\-]?\s*([A-Za-z0-9]{8})(?![A-Za-z0-9])",
-        re.IGNORECASE
+    # Remove recognized order fields so their first 8 chars cannot be UID.
+    uid_source = list(normalized)
+    for a, b in order_spans:
+        uid_source[a:b] = " " * (b - a)
+    uid_source = "".join(uid_source)
+
+    uid_label = re.compile(
+        r"(?i)(?<![A-Za-z0-9])(?:98\s*pay\s*)?(?:uid|user\s*id)\b"
+        r"\s*[:=,#-]*\s*(?:id\s*[-:#]?\s*)?"
+        r"((?:[A-Za-z0-9][\s\-]*){6,12})"
     )
-    uid_values = valid_values(uid_pattern, uid_source)
+    uid_values = []
+    for match in uid_label.finditer(uid_source):
+        raw = re.split(
+            r"(?i)\b(?:order|oder|amount|payment|status|failure|failed|success|reward|receive|created\s*time)\b",
+            match.group(1)
+        )[0]
+        value = _clean_ocr_identifier(raw, 8)
+        if value and value not in uid_values:
+            uid_values.append(value)
+
+    # Support explicit standalone 'ID: XXXXXXXX' only when not part of an
+    # Order ID label. This handles messages like 'Id-Rm50EuCc'.
+    generic_id = re.compile(
+        r"(?i)(?<![A-Za-z0-9])ID\s*[:=#-]\s*((?:[A-Za-z0-9][\s\-]*){6,12})"
+    )
+    for match in generic_id.finditer(uid_source):
+        raw = re.split(r"(?i)\b(?:order|amount|status|failure|failed|success)\b", match.group(1))[0]
+        value = _clean_ocr_identifier(raw, 8)
+        if value and value not in uid_values:
+            uid_values.append(value)
 
     return (
         ", ".join(uid_values) if uid_values else "Not Found",
@@ -526,29 +561,44 @@ def ocr_single_image(image_bytes):
 
 
 def run_ocr(image_bytes):
+    """Run OCR on the full image and targeted detail crops; combine results."""
     if not OCR_API_KEY:
         raise RuntimeError("OCR_API_KEY is missing.")
 
-    images = prepare_ocr_images(image_bytes)
-    all_text = []
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    width, height = image.size
+    variants = prepare_ocr_images(image_bytes)
 
-    for index, prepared_image in enumerate(images, start=1):
+    # Add two crops aimed at the transaction details where Order No and Amount
+    # usually appear. Keep the full-image passes as well for captions/status.
+    for box in (
+        (0, int(height * 0.12), width, int(height * 0.68)),
+        (0, int(height * 0.18), width, int(height * 0.52)),
+    ):
+        crop = image.crop(box)
+        crop = ImageOps.grayscale(crop)
+        crop = ImageOps.autocontrast(crop)
+        crop = crop.resize((crop.width * 3, crop.height * 3), Image.Resampling.LANCZOS)
+        crop = ImageEnhance.Contrast(crop).enhance(2.4)
+        crop = crop.filter(ImageFilter.SHARPEN)
+        buf = io.BytesIO()
+        crop.save(buf, format="JPEG", quality=98)
+        variants.append(buf.getvalue())
+
+    all_text = []
+    for index, prepared_image in enumerate(variants, start=1):
         try:
             text = ocr_single_image(prepared_image)
             if text:
                 all_text.append(text)
-            logger.info("Full OCR method %s completed.", index)
+            logger.info("OCR pass %s/%s completed.", index, len(variants))
         except Exception as exc:
-            logger.exception("Full OCR method %s failed: %s", index, exc)
+            logger.warning("OCR pass %s failed: %s", index, exc)
 
-    combined = "\n".join(all_text).strip()
-    logger.info("Full OCR extracted %s characters.", len(combined))
-
+    combined = "\n--- OCR PASS ---\n".join(all_text).strip()
+    logger.info("Combined OCR extracted %s characters from %s successful passes.", len(combined), len(all_text))
     if not combined:
-        raise RuntimeError(
-            "All OCR attempts returned empty text or failed. "
-            "Check OCR_API_KEY, OCR.space quota, and network."
-        )
+        raise RuntimeError("All OCR attempts failed or returned empty text. Check OCR_API_KEY/quota/network.")
     return combined
 
 
@@ -807,7 +857,19 @@ async def process_failure_screenshot(update, context, album_messages=None):
 
     recent_id_messages = get_recent_id_context(chat.id, user.id)
     recent_id_text = "\n".join(item["text"] for item in recent_id_messages)
+    # Parse each source independently as well as together. This prevents an
+    # OCR line break or adjacent label from merging UID and Order Number.
     combined_text = caption_text + "\n" + recent_id_text + "\n" + ocr_text
+    parsed_sources = [extract_identifiers(source) for source in (caption_text, recent_id_text, ocr_text, combined_text)]
+    uid_candidates = []
+    order_candidates = []
+    for found_uid, found_order in parsed_sources:
+        if found_uid != "Not Found":
+            uid_candidates.extend(x.strip() for x in found_uid.split(",") if x.strip())
+        if found_order != "Not Found":
+            order_candidates.extend(x.strip() for x in found_order.split(",") if x.strip())
+    uid_candidates = list(dict.fromkeys(uid_candidates))
+    order_candidates = list(dict.fromkeys(order_candidates))
     is_buy_record = bool(re.search(r"buy\s*record", ocr_text, re.IGNORECASE))
 
     if is_buy_record:
@@ -836,7 +898,16 @@ async def process_failure_screenshot(update, context, album_messages=None):
 
     # Both identifiers are mandatory for EVERY FAILURE screenshot,
     # including Buy Record FAILURE screenshots.
-    uid, order_number = extract_identifiers(combined_text)
+    # Do not silently choose between conflicting OCR readings. Ask for a
+    # clearer screenshot if different passes produce different IDs.
+    if len(uid_candidates) > 1 or len(order_candidates) > 1:
+        logger.warning("Conflicting identifier candidates. UID=%s ORDER=%s", uid_candidates, order_candidates)
+        await message.reply_text(
+            "⚠️ I could not verify the UID and Order Number clearly because the screenshot text is unclear. Please resend one clear FAILURE screenshot with both details visible."
+        )
+        return
+    uid = uid_candidates[0] if uid_candidates else "Not Found"
+    order_number = order_candidates[0] if order_candidates else "Not Found"
     has_uid = uid != "Not Found"
     has_order = order_number != "Not Found"
 
@@ -1351,7 +1422,7 @@ PROMO_KEYBOARD = InlineKeyboardMarkup([
 
 
 async def set_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Owner registers the current group for recurring 98Pay promotions."""
+    """Owner runs /setpromo inside the group where promotions should appear."""
     message = update.effective_message
     chat = update.effective_chat
     user = update.effective_user
@@ -1360,21 +1431,17 @@ async def set_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if not chat or chat.type not in ("group", "supergroup"):
         if message:
-            await message.reply_text("Please run /setpromo inside each target group.")
+            await message.reply_text("Please run /setpromo inside the target group.")
         return
     if chat.id == WORKING_GROUP_ID:
-        await message.reply_text("The technical Working Group is excluded from automatic promotions.")
+        await message.reply_text("Please run /setpromo in the main members group, not the staff Working Group.")
         return
 
-    promo_chat_ids = SETTINGS.setdefault("promo_chat_ids", [])
-    if chat.id not in promo_chat_ids:
-        promo_chat_ids.append(chat.id)
+    SETTINGS["promo_chat_id"] = chat.id
     if save_settings():
         await message.reply_text(
-            "✅ <b>This group is registered for 98Pay promotions.</b>\n\n"
-            "Sheru-King will post DOWNLOAD 98PAY every 5 minutes in all registered groups.\n"
-            f"📋 Registered groups: <b>{len(promo_chat_ids)}</b>\n\n"
-            "To stop promotions in this group, use /stoppromo.",
+            "✅ <b>98Pay promotion is configured for this group.</b>\n\n"
+            "Sheru-King will post the DOWNLOAD 98PAY message every 5 minutes.",
             parse_mode=ParseMode.HTML
         )
     else:
@@ -1382,56 +1449,33 @@ async def set_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def stop_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Owner unregisters only the current group from recurring promotions."""
-    message = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
-
-    if not user or user.id != OWNER_ID:
+    if not update.effective_user or update.effective_user.id != OWNER_ID:
         return
-    if not chat or chat.type not in ("group", "supergroup"):
-        if message:
-            await message.reply_text("Please run /stoppromo inside the group you want to unregister.")
-        return
-    if chat.id == WORKING_GROUP_ID:
-        await message.reply_text("The technical Working Group is already excluded.")
-        return
-
-    promo_chat_ids = SETTINGS.setdefault("promo_chat_ids", [])
-    if chat.id in promo_chat_ids:
-        promo_chat_ids.remove(chat.id)
+    SETTINGS["promo_chat_id"] = None
     if save_settings():
-        await message.reply_text(
-            "🛑 Automatic 98Pay promotions are now OFF in this group.\n"
-            f"📋 Remaining registered groups: <b>{len(promo_chat_ids)}</b>",
-            parse_mode=ParseMode.HTML
-        )
+        await update.effective_message.reply_text("🛑 Automatic 98Pay promotions have been stopped.")
     else:
-        await message.reply_text("⚠️ Could not save the setting. Please check Render logs.")
+        await update.effective_message.reply_text("⚠️ Could not save the setting. Please check Render logs.")
 
 
 async def automatic_promo_loop(application: Application):
-    """Send the promotion every 5 minutes to every registered group."""
+    """Send one promotional post every 300 seconds while the master switch is ON."""
     while True:
         await asyncio.sleep(PROMO_INTERVAL_SECONDS)
-        if not SETTINGS.get("master", True):
+        target_chat_id = SETTINGS.get("promo_chat_id")
+        if not SETTINGS.get("master", True) or not target_chat_id:
             continue
-
-        target_chat_ids = list(SETTINGS.get("promo_chat_ids", []))
-        for target_chat_id in target_chat_ids:
-            if target_chat_id == WORKING_GROUP_ID:
-                continue
-            try:
-                await application.bot.send_message(
-                    chat_id=target_chat_id,
-                    text=PROMO_MESSAGE,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=PROMO_KEYBOARD,
-                    disable_web_page_preview=True
-                )
-                logger.info("Scheduled 98Pay promotion sent to group %s.", target_chat_id)
-            except Exception as exc:
-                logger.exception("Scheduled 98Pay promotion failed for group %s: %s", target_chat_id, exc)
+        try:
+            await application.bot.send_message(
+                chat_id=target_chat_id,
+                text=PROMO_MESSAGE,
+                parse_mode=ParseMode.HTML,
+                reply_markup=PROMO_KEYBOARD,
+                disable_web_page_preview=True
+            )
+            logger.info("Scheduled 98Pay promotion sent to group %s.", target_chat_id)
+        except Exception:
+            logger.exception("Scheduled 98Pay promotion failed for group %s.", target_chat_id)
 
 
 async def start_background_promo(application: Application):
@@ -1501,7 +1545,7 @@ def main():
         group=3
     )
 
-    logger.info("SHERU-KING started. MASTER=%s PROMO_GROUPS=%s", SETTINGS["master"], SETTINGS.get("promo_chat_ids", []))
+    logger.info("SHERU-KING started. MASTER=%s PROMO_GROUP=%s", SETTINGS["master"], SETTINGS.get("promo_chat_id"))
     # Discard old queued Telegram updates after every restart.
     app.run_polling(drop_pending_updates=True)
 
