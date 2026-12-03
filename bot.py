@@ -38,7 +38,9 @@ WORKING_GROUP_ID = -1003745385592
 OCR_API_URL = "https://api.ocr.space/parse/image"
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE", "bot_settings.json"))
 
-DEFAULT_SETTINGS = {"master": True}
+DEFAULT_SETTINGS = {"master": True, "promo_chat_id": None}
+PROMO_INTERVAL_SECONDS = 300
+PROMO_URL = "https://page.98pay.in/land/index.html?st=invite&inviteCode=amNCVqPV&sst=team"
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -59,6 +61,10 @@ def load_settings():
                 saved = json.load(file)
             if isinstance(saved, dict) and isinstance(saved.get("master"), bool):
                 settings["master"] = saved["master"]
+            if isinstance(saved, dict):
+                promo_chat_id = saved.get("promo_chat_id")
+                if isinstance(promo_chat_id, int):
+                    settings["promo_chat_id"] = promo_chat_id
     except Exception:
         logger.exception("Could not load settings; using default settings.")
     return settings
@@ -1312,7 +1318,87 @@ async def handle_anti_abuse(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ==================================================
-# 18. BOT START
+# 18. AUTOMATIC 98PAY PROMOTION (EVERY 5 MINUTES)
+# ==================================================
+
+PROMO_MESSAGE = (
+    "🟢 <b>DOWNLOAD 98PAY</b>\n\n"
+    "Looking for 98Pay? Get started using the link below.\n\n"
+    "👇 <b>Tap the button to visit the 98Pay page.</b>\n\n"
+    "🟢 <b>98Pay Support Team</b>"
+)
+
+PROMO_KEYBOARD = InlineKeyboardMarkup([
+    [InlineKeyboardButton("📲 DOWNLOAD 98PAY", url=PROMO_URL)]
+])
+
+
+async def set_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner runs /setpromo inside the group where promotions should appear."""
+    message = update.effective_message
+    chat = update.effective_chat
+    user = update.effective_user
+
+    if not user or user.id != OWNER_ID:
+        return
+    if not chat or chat.type not in ("group", "supergroup"):
+        if message:
+            await message.reply_text("Please run /setpromo inside the target group.")
+        return
+    if chat.id == WORKING_GROUP_ID:
+        await message.reply_text("Please run /setpromo in the main members group, not the staff Working Group.")
+        return
+
+    SETTINGS["promo_chat_id"] = chat.id
+    if save_settings():
+        await message.reply_text(
+            "✅ <b>98Pay promotion is configured for this group.</b>\n\n"
+            "Sheru-King will post the DOWNLOAD 98PAY message every 5 minutes.",
+            parse_mode=ParseMode.HTML
+        )
+    else:
+        await message.reply_text("⚠️ Could not save the target group. Please check Render logs.")
+
+
+async def stop_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.effective_user or update.effective_user.id != OWNER_ID:
+        return
+    SETTINGS["promo_chat_id"] = None
+    if save_settings():
+        await update.effective_message.reply_text("🛑 Automatic 98Pay promotions have been stopped.")
+    else:
+        await update.effective_message.reply_text("⚠️ Could not save the setting. Please check Render logs.")
+
+
+async def automatic_promo_loop(application: Application):
+    """Send one promotional post every 300 seconds while the master switch is ON."""
+    while True:
+        await asyncio.sleep(PROMO_INTERVAL_SECONDS)
+        target_chat_id = SETTINGS.get("promo_chat_id")
+        if not SETTINGS.get("master", True) or not target_chat_id:
+            continue
+        try:
+            await application.bot.send_message(
+                chat_id=target_chat_id,
+                text=PROMO_MESSAGE,
+                parse_mode=ParseMode.HTML,
+                reply_markup=PROMO_KEYBOARD,
+                disable_web_page_preview=True
+            )
+            logger.info("Scheduled 98Pay promotion sent to group %s.", target_chat_id)
+        except Exception:
+            logger.exception("Scheduled 98Pay promotion failed for group %s.", target_chat_id)
+
+
+async def start_background_promo(application: Application):
+    application.create_task(
+        automatic_promo_loop(application),
+        name="automatic-98pay-promotion"
+    )
+
+
+# ==================================================
+# 19. BOT START
 # ==================================================
 
 def main():
@@ -1322,7 +1408,7 @@ def main():
         logger.warning("OCR_API_KEY is missing. OCR screenshot processing will not work.")
 
     start_health_server()
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(start_background_promo).build()
 
     # Moderation runs before normal handlers; edits are also checked.
     app.add_handler(
@@ -1341,6 +1427,8 @@ def main():
         group=-1
     )
 
+    app.add_handler(CommandHandler("setpromo", set_promo_group), group=0)
+    app.add_handler(CommandHandler("stoppromo", stop_promo_group), group=0)
     app.add_handler(CommandHandler("control", control_command), group=0)
     app.add_handler(
         CallbackQueryHandler(control_callback, pattern=r"^toggle:master$"),
@@ -1369,7 +1457,7 @@ def main():
         group=3
     )
 
-    logger.info("SHERU-KING started. MASTER=%s", SETTINGS["master"])
+    logger.info("SHERU-KING started. MASTER=%s PROMO_GROUP=%s", SETTINGS["master"], SETTINGS.get("promo_chat_id"))
     # Discard old queued Telegram updates after every restart.
     app.run_polling(drop_pending_updates=True)
 
