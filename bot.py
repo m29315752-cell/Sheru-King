@@ -191,6 +191,40 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 # ==================================================
+# GROUP ID LOOKUP (works even when bot features are paused)
+# ==================================================
+
+async def get_id_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    message = update.effective_message
+    if chat is None or message is None:
+        return
+
+    chat_title = html.escape(chat.title or "Private Chat")
+    chat_type = html.escape(str(chat.type).upper())
+    response = (
+        "🆔 <b>CHAT ID FOUND</b>\n\n"
+        f"<b>Name:</b> {chat_title}\n"
+        f"<b>Type:</b> {chat_type}\n"
+        f"<b>ID:</b> <code>{chat.id}</code>\n\n"
+        "Copy the ID above. For a group ID, run /getid inside that group."
+    )
+    try:
+        await message.reply_text(response, parse_mode=ParseMode.HTML)
+        logger.info("GETID used in chat %s (%s).", chat.id, chat.type)
+    except Exception:
+        logger.exception("Could not send chat ID response.")
+
+
+async def get_id_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    if not message or not message.text:
+        return
+    if message.text.strip().lower() in {"get id", "group id", "/id"}:
+        await get_id_command(update, context)
+
+
+# ==================================================
 # 4. RENDER HEALTH SERVER
 # ==================================================
 
@@ -940,6 +974,11 @@ def main():
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("control", control_command), group=0)
+    app.add_handler(CommandHandler(["getid", "id"], get_id_command), group=0)
+    app.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, get_id_text),
+        group=0
+    )
     app.add_handler(
         CallbackQueryHandler(control_callback, pattern=r"^toggle:(master|target_group)$"),
         group=0
