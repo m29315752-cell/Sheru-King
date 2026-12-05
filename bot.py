@@ -8,7 +8,6 @@ import asyncio
 import threading
 import io
 import requests
-import time
 
 from pathlib import Path
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
@@ -35,12 +34,11 @@ PORT = int(os.getenv("PORT", "10000"))
 
 OWNER_ID = 8879359473
 WORKING_GROUP_ID = -1003745385592
+TARGET_GROUP_ID = -1003988495633  # Group-specific ON/OFF control
 OCR_API_URL = "https://api.ocr.space/parse/image"
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE", "bot_settings.json"))
 
-DEFAULT_SETTINGS = {"master": True, "promo_chat_id": None}
-PROMO_INTERVAL_SECONDS = 300
-PROMO_URL = "https://page.98pay.in/land/index.html?st=invite&inviteCode=amNCVqPV&sst=team"
+DEFAULT_SETTINGS = {"master": True, "target_group": True}
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -59,12 +57,11 @@ def load_settings():
         if SETTINGS_FILE.exists():
             with SETTINGS_FILE.open("r", encoding="utf-8") as file:
                 saved = json.load(file)
-            if isinstance(saved, dict) and isinstance(saved.get("master"), bool):
-                settings["master"] = saved["master"]
             if isinstance(saved, dict):
-                promo_chat_id = saved.get("promo_chat_id")
-                if isinstance(promo_chat_id, int):
-                    settings["promo_chat_id"] = promo_chat_id
+                if isinstance(saved.get("master"), bool):
+                    settings["master"] = saved["master"]
+                if isinstance(saved.get("target_group"), bool):
+                    settings["target_group"] = saved["target_group"]
     except Exception:
         logger.exception("Could not load settings; using default settings.")
     return settings
@@ -86,8 +83,13 @@ def save_settings():
         return False
 
 
-def feature_enabled(name=None):
-    return SETTINGS.get("master", True)
+def feature_enabled(chat_id=None):
+    """Master switch applies globally; target-group switch applies only to its group."""
+    if not SETTINGS.get("master", True):
+        return False
+    if chat_id == TARGET_GROUP_ID and not SETTINGS.get("target_group", True):
+        return False
+    return True
 
 
 # ==================================================
@@ -100,22 +102,25 @@ def is_owner(update):
 
 
 def control_keyboard():
-    if SETTINGS["master"]:
-        text = "🟢 BOT ONLINE  •  TAP TO TURN OFF"
-    else:
-        text = "🔴 BOT OFFLINE  •  TAP TO TURN ON"
+    master_text = (
+        "🟢 ALL GROUPS: ON  •  TURN OFF"
+        if SETTINGS["master"]
+        else "🔴 ALL GROUPS: OFF  •  TURN ON"
+    )
+    target_text = (
+        "🟢 THIS GROUP: ON  •  TURN OFF"
+        if SETTINGS.get("target_group", True)
+        else "🔴 THIS GROUP: OFF  •  TURN ON"
+    )
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(text, callback_data="toggle:master")]
+        [InlineKeyboardButton(master_text, callback_data="toggle:master")],
+        [InlineKeyboardButton(target_text, callback_data="toggle:target_group")],
     ])
 
 
 def status_text():
-    if SETTINGS["master"]:
-        state = "🟢 <b>ALL SYSTEMS ONLINE</b>"
-        instruction = "Tap below to pause the complete bot."
-    else:
-        state = "🔴 <b>BOT IS PAUSED</b>"
-        instruction = "Tap below to activate all bot features."
+    master_state = "🟢 ONLINE" if SETTINGS["master"] else "🔴 PAUSED"
+    group_state = "🟢 ONLINE" if SETTINGS.get("target_group", True) else "🔴 PAUSED"
     return "\n".join([
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
         "👑 <b>SHERU-KING</b>",
@@ -123,10 +128,14 @@ def status_text():
         "<i>98Pay • Owner Access</i>",
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
         "",
-        f"<b>SYSTEM STATUS:</b> {state}",
-        "<b>CONTROL:</b> One-tap ON / OFF",
+        f"<b>ALL GROUPS:</b> {master_state}",
+        "<b>ALL-GROUP CONTROL:</b> One-tap ON / OFF",
         "",
-        f"<i>{instruction}</i>",
+        f"<b>GROUP -1003988495633:</b> {group_state}",
+        "<b>GROUP CONTROL:</b> Independent ON / OFF",
+        "",
+        "Turning this group OFF will not affect other groups.",
+        "Turning ALL GROUPS OFF pauses every group.",
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
     ])
 
@@ -148,18 +157,25 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not query.from_user or query.from_user.id != OWNER_ID:
         await query.answer("⛔ Owner access only.", show_alert=True)
         return
-    if query.data != "toggle:master":
+    if query.data == "toggle:master":
+        SETTINGS["master"] = not SETTINGS["master"]
+        popup = (
+            "🟢 ALL GROUPS ACTIVATED."
+            if SETTINGS["master"]
+            else "🔴 ALL GROUPS PAUSED."
+        )
+    elif query.data == "toggle:target_group":
+        SETTINGS["target_group"] = not SETTINGS.get("target_group", True)
+        popup = (
+            "🟢 Group -1003988495633 is ON. Other groups are unchanged."
+            if SETTINGS["target_group"]
+            else "🔴 Group -1003988495633 is OFF. Other groups are unchanged."
+        )
+    else:
         await query.answer("Unknown control.", show_alert=True)
         return
 
-    SETTINGS["master"] = not SETTINGS["master"]
     saved = save_settings()
-
-    popup = (
-        "🟢 SHERU-KING ACTIVATED\nAll bot features are ON."
-        if SETTINGS["master"]
-        else "🔴 SHERU-KING PAUSED\nAll automatic bot features are OFF."
-    )
     if not saved:
         popup += "\nWarning: setting could not be saved."
 
@@ -351,137 +367,23 @@ ORDER_PATTERN = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]{24}(?![A-Za-z0-9])")
 
 
 def valid_identifier(value):
-    """Identifiers must have exact length at call-site and contain a letter."""
-    return bool(value and value.isascii() and value.isalnum() and any(c.isalpha() for c in value))
-
-
-def _clean_ocr_identifier(raw, expected_length):
-    """Join OCR line-wrap spaces/hyphens, but never guess missing characters."""
-    if not raw:
-        return None
-    candidate = re.sub(r"[\s\u00a0]+", "", raw)
-    # A dash may be an OCR separator inside a copied ID, not part of the ID.
-    candidate = candidate.replace("-", "")
-    candidate = re.sub(r"[^A-Za-z0-9]", "", candidate)
-    if len(candidate) != expected_length or not valid_identifier(candidate):
-        return None
-    return candidate
+    # Exact length is enforced by UID_PATTERN / ORDER_PATTERN.
+    # Letters-only and letters+numbers are valid; numbers-only are not.
+    return bool(value and value.isalnum() and any(c.isalpha() for c in value))
 
 
 def extract_identifiers(text):
-    """Label-first extraction. Order fields are removed before UID scanning.
-
-    Supports OCR variants such as 'Oder no', 'Order id-', 'Uid: Id-XXXXXXX',
-    line-wrapped IDs, and labels with punctuation. It deliberately does not
-    infer an ID from an arbitrary 8/24-character substring.
-    """
-    if not text:
-        return "Not Found", "Not Found"
-
-    normalized = (text or "").replace("\u00a0", " ")
-    normalized = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", normalized)
-
-    # Order label variants: Order No/Number/ID, OCR's common 'Oder' typo,
-    # and compact spellings such as OrderNo.
-    order_label = re.compile(
-        r"(?i)(?<![A-Za-z0-9])(?:order|oder|ord(?:er)?)[\s._-]*"
-        r"(?:no\.?|number|num|id)(?=\s|[:=,#-]|$)\s*[:=,#-]*\s*"
-        r"((?:[A-Za-z0-9][\s\-]*){20,24})"
-    )
-    order_values = []
-    order_spans = []
-    for match in order_label.finditer(normalized):
-        raw = match.group(1)
-        # Stop at a new field label or sentence boundary; preserve only ID chars.
-        raw = re.split(
-            r"(?i)\b(?:uid|user\s*id|amount|payment|status|failure|failed|success|reward|receive|created\s*time|oder|order)\b",
-            raw
-        )[0]
-        value = _clean_ocr_identifier(raw, 24)
-        if value and value not in order_values:
-            order_values.append(value)
-            order_spans.append(match.span())
-
-    # Remove recognized order fields so their first 8 chars cannot be UID.
-    uid_source = list(normalized)
-    for a, b in order_spans:
-        uid_source[a:b] = " " * (b - a)
-    uid_source = "".join(uid_source)
-
-    uid_label = re.compile(
-        r"(?i)(?<![A-Za-z0-9])(?:98\s*pay\s*)?(?:uid|user\s*id)\b"
-        r"\s*[:=,#-]*\s*(?:id\s*[-:#]?\s*)?"
-        r"((?:[A-Za-z0-9][\s\-]*){6,12})"
-    )
-    uid_values = []
-    for match in uid_label.finditer(uid_source):
-        raw = re.split(
-            r"(?i)\b(?:order|oder|amount|payment|status|failure|failed|success|reward|receive|created\s*time)\b",
-            match.group(1)
-        )[0]
-        value = _clean_ocr_identifier(raw, 8)
-        if value and value not in uid_values:
-            uid_values.append(value)
-
-    # Support explicit standalone 'ID: XXXXXXXX' only when not part of an
-    # Order ID label. This handles messages like 'Id-Rm50EuCc'.
-    generic_id = re.compile(
-        r"(?i)(?<![A-Za-z0-9])ID\s*[:=#-]\s*((?:[A-Za-z0-9][\s\-]*){6,12})"
-    )
-    for match in generic_id.finditer(uid_source):
-        raw = re.split(r"(?i)\b(?:order|amount|status|failure|failed|success)\b", match.group(1))[0]
-        value = _clean_ocr_identifier(raw, 8)
-        if value and value not in uid_values:
-            uid_values.append(value)
-
+    uids, orders = [], []
+    for value in UID_PATTERN.findall(text):
+        if valid_identifier(value) and value not in uids:
+            uids.append(value)
+    for value in ORDER_PATTERN.findall(text):
+        if valid_identifier(value) and value not in orders:
+            orders.append(value)
     return (
-        ", ".join(uid_values) if uid_values else "Not Found",
-        ", ".join(order_values) if order_values else "Not Found"
+        ", ".join(uids) if uids else "Not Found",
+        ", ".join(orders) if orders else "Not Found"
     )
-
-
-# Keep recent, explicitly labelled UID/Order messages so the screenshot
-# and the user's separate ID messages can be sent together to the work group.
-RECENT_ID_MESSAGES = {}
-ID_MESSAGE_WINDOW_SECONDS = 600
-
-
-def remember_id_message(message, chat, user):
-    if not message or not chat or not user:
-        return
-    text = (message.text or message.caption or "").strip()
-    if not text:
-        return
-    uid, order = extract_identifiers(text)
-    if uid == "Not Found" and order == "Not Found":
-        return
-
-    key = f"{chat.id}:{user.id}"
-    now = time.time()
-    old_items = RECENT_ID_MESSAGES.get(key, [])
-    old_items = [
-        item for item in old_items
-        if now - item["timestamp"] <= ID_MESSAGE_WINDOW_SECONDS
-    ]
-    old_items.append({
-        "message_id": message.message_id,
-        "text": text,
-        "timestamp": now,
-        "uid": uid,
-        "order_number": order,
-    })
-    RECENT_ID_MESSAGES[key] = old_items[-10:]
-
-
-def get_recent_id_context(chat_id, user_id):
-    key = f"{chat_id}:{user_id}"
-    now = time.time()
-    items = [
-        item for item in RECENT_ID_MESSAGES.get(key, [])
-        if now - item["timestamp"] <= ID_MESSAGE_WINDOW_SECONDS
-    ]
-    RECENT_ID_MESSAGES[key] = items
-    return items
 
 
 # ==================================================
@@ -561,44 +463,29 @@ def ocr_single_image(image_bytes):
 
 
 def run_ocr(image_bytes):
-    """Run OCR on the full image and targeted detail crops; combine results."""
     if not OCR_API_KEY:
         raise RuntimeError("OCR_API_KEY is missing.")
 
-    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    width, height = image.size
-    variants = prepare_ocr_images(image_bytes)
-
-    # Add two crops aimed at the transaction details where Order No and Amount
-    # usually appear. Keep the full-image passes as well for captions/status.
-    for box in (
-        (0, int(height * 0.12), width, int(height * 0.68)),
-        (0, int(height * 0.18), width, int(height * 0.52)),
-    ):
-        crop = image.crop(box)
-        crop = ImageOps.grayscale(crop)
-        crop = ImageOps.autocontrast(crop)
-        crop = crop.resize((crop.width * 3, crop.height * 3), Image.Resampling.LANCZOS)
-        crop = ImageEnhance.Contrast(crop).enhance(2.4)
-        crop = crop.filter(ImageFilter.SHARPEN)
-        buf = io.BytesIO()
-        crop.save(buf, format="JPEG", quality=98)
-        variants.append(buf.getvalue())
-
+    images = prepare_ocr_images(image_bytes)
     all_text = []
-    for index, prepared_image in enumerate(variants, start=1):
+
+    for index, prepared_image in enumerate(images, start=1):
         try:
             text = ocr_single_image(prepared_image)
             if text:
                 all_text.append(text)
-            logger.info("OCR pass %s/%s completed.", index, len(variants))
+            logger.info("Full OCR method %s completed.", index)
         except Exception as exc:
-            logger.warning("OCR pass %s failed: %s", index, exc)
+            logger.exception("Full OCR method %s failed: %s", index, exc)
 
-    combined = "\n--- OCR PASS ---\n".join(all_text).strip()
-    logger.info("Combined OCR extracted %s characters from %s successful passes.", len(combined), len(all_text))
+    combined = "\n".join(all_text).strip()
+    logger.info("Full OCR extracted %s characters.", len(combined))
+
     if not combined:
-        raise RuntimeError("All OCR attempts failed or returned empty text. Check OCR_API_KEY/quota/network.")
+        raise RuntimeError(
+            "All OCR attempts returned empty text or failed. "
+            "Check OCR_API_KEY, OCR.space quota, and network."
+        )
     return combined
 
 
@@ -710,7 +597,6 @@ def extract_amount(text):
 # ==================================================
 
 PENDING_FAILURES_FILE = Path(os.getenv("PENDING_FAILURES_FILE", "pending_failures.json"))
-MODERATION_FILE = Path(os.getenv("MODERATION_FILE", "moderation_warnings.json"))
 
 
 def load_pending_failures():
@@ -745,59 +631,10 @@ PENDING_FAILURES = load_pending_failures()
 # 14. FAILURE + BUY RECORD SCREENSHOT HANDLER
 # ==================================================
 
-# Telegram sends each photo in an album as a separate update. Buffer those
-# updates briefly and process the album once to avoid duplicate replies.
-ALBUM_BUFFERS = {}
-ALBUM_PROCESSING_DELAY = 1.8
-
-
 async def handle_failure_screenshot(update, context):
     message = update.effective_message
     chat = update.effective_chat
-
-    if not message or not chat or not message.photo:
-        return
-
-    media_group_id = message.media_group_id
-    if not media_group_id:
-        await process_failure_screenshot(update, context, [message])
-        return
-
-    key = f"{chat.id}:{media_group_id}"
-    buffer = ALBUM_BUFFERS.setdefault(key, {
-        "update": update,
-        "messages": [],
-        "task": None,
-    })
-
-    # Avoid duplicate insertion if Telegram update delivery is retried.
-    if not any(item.message_id == message.message_id for item in buffer["messages"]):
-        buffer["messages"].append(message)
-
-    if buffer["task"] is None:
-        async def process_after_album_arrives():
-            await asyncio.sleep(ALBUM_PROCESSING_DELAY)
-            ready = ALBUM_BUFFERS.pop(key, None)
-            if not ready:
-                return
-            ordered_messages = sorted(
-                ready["messages"],
-                key=lambda item: item.message_id
-            )
-            await process_failure_screenshot(
-                ready["update"],
-                context,
-                ordered_messages
-            )
-
-        buffer["task"] = asyncio.create_task(process_after_album_arrives())
-
-
-async def process_failure_screenshot(update, context, album_messages=None):
-    message = update.effective_message
-    chat = update.effective_chat
     user = update.effective_user
-    album_messages = album_messages or ([message] if message else [])
 
     if not message or not message.photo or not chat:
         return
@@ -805,8 +642,8 @@ async def process_failure_screenshot(update, context, album_messages=None):
         return
     if chat.type not in ("group", "supergroup"):
         return
-    if not feature_enabled():
-        logger.info("Screenshot ignored because MASTER BOT is OFF.")
+    if not feature_enabled(chat.id):
+        logger.info("Screenshot ignored because bot is OFF for this group or globally.")
         return
     if user and user.is_bot:
         return
@@ -855,21 +692,7 @@ async def process_failure_screenshot(update, context, album_messages=None):
         )
         return
 
-    recent_id_messages = get_recent_id_context(chat.id, user.id)
-    recent_id_text = "\n".join(item["text"] for item in recent_id_messages)
-    # Parse each source independently as well as together. This prevents an
-    # OCR line break or adjacent label from merging UID and Order Number.
-    combined_text = caption_text + "\n" + recent_id_text + "\n" + ocr_text
-    parsed_sources = [extract_identifiers(source) for source in (caption_text, recent_id_text, ocr_text, combined_text)]
-    uid_candidates = []
-    order_candidates = []
-    for found_uid, found_order in parsed_sources:
-        if found_uid != "Not Found":
-            uid_candidates.extend(x.strip() for x in found_uid.split(",") if x.strip())
-        if found_order != "Not Found":
-            order_candidates.extend(x.strip() for x in found_order.split(",") if x.strip())
-    uid_candidates = list(dict.fromkeys(uid_candidates))
-    order_candidates = list(dict.fromkeys(order_candidates))
+    combined_text = caption_text + "\n" + ocr_text
     is_buy_record = bool(re.search(r"buy\s*record", ocr_text, re.IGNORECASE))
 
     if is_buy_record:
@@ -898,56 +721,44 @@ async def process_failure_screenshot(update, context, album_messages=None):
 
     # Both identifiers are mandatory for EVERY FAILURE screenshot,
     # including Buy Record FAILURE screenshots.
-    # Do not silently choose between conflicting OCR readings. Ask for a
-    # clearer screenshot if different passes produce different IDs.
-    if len(uid_candidates) > 1 or len(order_candidates) > 1:
-        logger.warning("Conflicting identifier candidates. UID=%s ORDER=%s", uid_candidates, order_candidates)
-        await message.reply_text(
-            "⚠️ I could not verify the UID and Order Number clearly because the screenshot text is unclear. Please resend one clear FAILURE screenshot with both details visible."
-        )
-        return
-    uid = uid_candidates[0] if uid_candidates else "Not Found"
-    order_number = order_candidates[0] if order_candidates else "Not Found"
+    uid, order_number = extract_identifiers(combined_text)
     has_uid = uid != "Not Found"
     has_order = order_number != "Not Found"
 
     if not has_uid and not has_order:
-        reply_text = (
-            "🚨 FAILURE SCREENSHOT RECEIVED\n\n"
-            "Dear, your FAILURE screenshot has been received successfully.\n\n"
-            "🆔 UID: Verification Required\n"
-            "📦 Order Number: Verification Required\n"
-            "❌ Status: FAILURE\n\n"
-            "⏳ Our team will check your case. Please allow 1–2 hours for verification.\n\n"
-            "🟢 98Pay Support Team"
+        await message.reply_text(
+            "🚨 INCOMPLETE FAILURE DETAILS\n\n"
+            "🆔 UID: Not detected\n"
+            "📦 ORDER NUMBER: Not detected\n\n"
+            "⚠️ Both UID (8 characters) and Order Number (24 characters) are mandatory. "
+            "Please resend the FAILURE screenshot with both details clearly visible."
         )
-        await message.reply_text(reply_text)
         return
     if has_uid and not has_order:
-        reply_text = (
-            "🚨 ORDER NUMBER REQUIRED\n\n"
-            "Dear, we have received your UID, but your Order Number (24 characters) is missing.\n\n"
-            "📦 Please send your valid Order Number along with the FAILURE screenshot and UID.\n\n"
-            "Both UID and Order Number are mandatory for verification.\n\n"
-            "🟢 98Pay Support Team"
-        )
-        await message.reply_text(reply_text)
+        await message.reply_text(
+            "⚠️ MISSING ORDER NUMBER\n\n"
+            f"🆔 UID: {html.escape(uid)}\n"
+            "📦 ORDER NUMBER: Not detected\n\n"
+            "Please resend the FAILURE screenshot with the complete 24-character Order Number clearly visible."
+        , parse_mode=ParseMode.HTML)
         return
     if has_order and not has_uid:
-        reply_text = (
-            "🚨 UID REQUIRED\n\n"
-            "Dear, we have received your Order Number, but your 98Pay UID (8 characters) is missing.\n\n"
-            "🆔 Please send your valid 98Pay UID along with the FAILURE screenshot and Order Number.\n\n"
-            "Both UID and Order Number are mandatory for verification.\n\n"
-            "🟢 98Pay Support Team"
-        )
-        await message.reply_text(reply_text)
+        await message.reply_text(
+            "⚠️ MISSING 98PAY UID\n\n"
+            "🆔 UID: Not detected\n"
+            f"📦 ORDER NUMBER: {html.escape(order_number)}\n\n"
+            "Please resend the FAILURE screenshot with your complete 8-character 98Pay UID clearly visible."
+        , parse_mode=ParseMode.HTML)
         return
 
     if amount is None:
         await message.reply_text(
-            "Dear, I could not clearly read the transaction amount. Please send a clearer FAILURE screenshot."
-        )
+            "⚠️ AMOUNT NOT CLEARLY VISIBLE\n\n"
+            f"🆔 UID: {html.escape(uid)}\n"
+            f"📦 ORDER NUMBER: {html.escape(order_number)}\n"
+            "💰 AMOUNT: Could not detect\n\n"
+            "Please resend a clear, uncropped FAILURE screenshot showing the transaction amount."
+        , parse_mode=ParseMode.HTML)
         return
 
     forward_caption = (
@@ -961,17 +772,13 @@ async def process_failure_screenshot(update, context, album_messages=None):
     )
 
     try:
-        # Send ONLY one screenshot message to the Working Group.
-        # If the user sent an album, use its first photo and do not send
-        # the remaining album items or copy the user's separate ID messages.
         forwarded = await context.bot.send_photo(
             chat_id=WORKING_GROUP_ID,
             photo=photo.file_id,
             caption=forward_caption,
             parse_mode=ParseMode.HTML
         )
-
-        case_data = {
+        PENDING_FAILURES[str(forwarded.message_id)] = {
             "source_chat_id": chat.id,
             "source_user_id": user.id,
             "source_message_id": message.message_id,
@@ -979,7 +786,6 @@ async def process_failure_screenshot(update, context, album_messages=None):
             "order_number": order_number,
             "amount": amount,
         }
-        PENDING_FAILURES[str(forwarded.message_id)] = case_data
         save_pending_failures()
         logger.info(
             "FAILURE screenshot forwarded. source_chat=%s source_message=%s working_message=%s",
@@ -994,13 +800,15 @@ async def process_failure_screenshot(update, context, album_messages=None):
 
     acknowledgement = (
         "✅ FAILURE SCREENSHOT RECEIVED\n\n"
-        "Dear, don't worry! Both UID and Order Number have been successfully verified.\n\n"
-        "Your case is being forwarded to our technical team for checking.\n\n"
-        "⏳ Please allow 1–2 hours for verification. We will keep you updated.\n\n"
-        "🟢 98Pay Support Team"
+        f"🆔 UID: {uid}\n"
+        f"📦 ORDER NUMBER: {order_number}\n"
+        f"💰 AMOUNT: ₹{amount}\n"
+        "❌ STATUS: FAILURE\n\n"
+        "Your details have been received and forwarded to our technical team for verification. "
+        "Please allow 1–2 hours for an update."
     )
     try:
-        await message.reply_text(acknowledgement, parse_mode=ParseMode.HTML)
+        await message.reply_text(acknowledgement)
     except Exception:
         logger.exception("Screenshot forwarded, but acknowledgement could not be sent.")
 
@@ -1017,7 +825,7 @@ async def handle_staff_reply(update, context):
         return
     if chat.id != WORKING_GROUP_ID:
         return
-    if not feature_enabled():
+    if not feature_enabled(chat.id):
         return
     if update.effective_user and update.effective_user.is_bot:
         return
@@ -1039,14 +847,16 @@ async def handle_staff_reply(update, context):
     user_id = case["source_user_id"]
     mention = f'<a href="tg://user?id={user_id}">User</a>'
     result_message = (
-        "✅️ YOU PROBLEM CHECKED\n\n"
-        f"{mention}\n\n"
+        "🚨 FAILURE PAYMENT UPDATE\n\n"
         f"🆔 UID: {html.escape(str(case['uid']))}\n"
         f"📦 ORDER NUMBER: {html.escape(str(case['order_number']))}\n"
-        f"💰 AMOUNT: ₹{html.escape(str(case['amount']))}\n\n"
-        f"TECH TEAM REPLIED : {html.escape(tech_reply)}\n\n"
-        "━━━━━━━━━\n"
-        "🟢 98Pay Support Team"
+        f"💰 AMOUNT: ₹{html.escape(str(case['amount']))}\n"
+        "❌ STATUS: FAILURE\n\n"
+        "💬 TECH TEAM REPLY:\n"
+        f"{html.escape(tech_reply)}\n\n"
+        "━━━━━━━━━━━━━━\n"
+        "🟢 98Pay Support Team\n\n"
+        f"👤 ORIGINAL USER: {mention}"
     )
 
     try:
@@ -1081,13 +891,8 @@ async def handle_message(update, context):
         return
     if chat.id == WORKING_GROUP_ID:
         return
-    if not feature_enabled():
+    if not feature_enabled(chat.id):
         return
-
-    # Remember explicitly labelled UID/Order messages so they can be
-    # associated with the user's FAILURE screenshot sent shortly afterward.
-    if (message_obj.text or message_obj.caption) and user and chat.type in ("group", "supergroup"):
-        remember_id_message(message_obj, chat, user)
 
     # Photo captions are handled here for SELL/WITHDRAW/PAYING.
     # Admin protection applies to normal auto-replies.
@@ -1096,10 +901,6 @@ async def handle_message(update, context):
 
     message_text = (message_obj.text or message_obj.caption or "").strip()
     if not message_text:
-        return
-
-    # Identifier-only messages are context for FAILURE screenshot verification.
-    if re.search(r"\b(?:uid|user\s*id|order\s*(?:no\.?|number|id))\b", message_text, re.IGNORECASE):
         return
 
     category = get_normal_reply_category(message_text)
@@ -1125,402 +926,8 @@ async def handle_message(update, context):
         logger.exception("Normal message reply failed.")
 
 
-
-
 # ==================================================
-# 17. ANTI-PROMOTION + ANTI-DM MODERATION
-# ==================================================
-
-PROMOTION_WARNING_MESSAGES = {
-    1: (
-        "🐶 <b>SHERU-KING CAUGHT YOU PROMOTING!</b>\n\n"
-        "Hey, Marketing Manager! 😂\n\n"
-        "Your promotional message has been deleted.\n"
-        "This group is not your advertising agency. Keep your promotions to yourself!\n\n"
-        "⚠️ <b>WARNING: 1/3</b>\n"
-        "Try following the rules next time! 😏\n\n"
-        "👑 98Pay Security Team"
-    ),
-    2: (
-        "🚨 <b>STILL PROMOTING? WHAT A SURPRISE!</b> 😂\n\n"
-        "Your promotional content has been deleted AGAIN.\n"
-        "We warned you once. This is not your personal marketplace!\n\n"
-        "⚠️ <b>WARNING: 2/3</b>\n"
-        "One more advertisement and your group membership becomes history! 🚪\n\n"
-        "👑 SHERU-KING SECURITY"
-    ),
-    3: (
-        "☠️ <b>YOUR PROMOTION CAMPAIGN IS OVER!</b>\n\n"
-        "Three chances. Three warnings. Zero improvement! 😂\n\n"
-        "⚠️ <b>WARNING: 3/3 — LIMIT REACHED</b>\n"
-        "🔨 <b>PERMANENT BAN ACTIVATED!</b>\n\n"
-        "Your advertising career in this group has officially ended. Goodbye, Marketing Legend! 😎\n\n"
-        "👑 98Pay Security Team"
-    ),
-}
-
-DM_WARNING_MESSAGES = {
-    1: (
-        "📩 <b>LOOKING FOR PRIVATE FRIENDS?</b> 😂\n\n"
-        "Hey, Secret Agent!\n\n"
-        "Your message has been deleted.\n"
-        "This is a public support group, not a personal dating or DM center!\n\n"
-        "⚠️ <b>WARNING: 1/3</b>\n"
-        "Keep conversations in the group. 😏\n\n"
-        "👑 98Pay Security Team"
-    ),
-    2: (
-        "🚨 <b>BRO, WHY SO DESPERATE FOR DMs?</b> 😂\n\n"
-        "Your personal contact request has been deleted AGAIN.\n"
-        "Stop asking members to inbox you or contact you privately.\n\n"
-        "⚠️ <b>WARNING: 2/3</b>\n"
-        "One more attempt and your private messaging career ends here! 🚫\n\n"
-        "👑 SHERU-KING SECURITY"
-    ),
-    3: (
-        "☠️ <b>NO MORE PRIVATE MISSIONS, CHAMPION!</b>\n\n"
-        "You were warned THREE times, but you still couldn't follow one simple rule!\n\n"
-        "⚠️ <b>WARNING: 3/3 — LIMIT REACHED</b>\n"
-        "🔨 <b>PERMANENT BAN ACTIVATED!</b>\n\n"
-        "Your DM invitation has been rejected. Your membership has been cancelled! 😂\n\n"
-        "👑 98Pay Security Team"
-    ),
-}
-
-# Deliberately phrase-based and deterministic (no AI).
-DM_PATTERNS = [
-    r"\bdm\s+me\b", r"\bmessage\s+me\s+(?:privately|personally|in\s+private)?\b",
-    r"\bpm\s+me\b", r"\binbox\s+me\b", r"\btext\s+me\s+(?:privately|personally)?\b",
-    r"\bcontact\s+me\s+(?:privately|personally|in\s+private)\b",
-    r"\bcome\s+to\s+(?:my\s+)?(?:dm|inbox|pm)\b",
-    r"\bcheck\s+(?:your\s+)?(?:dm|inbox|pm)\b",
-    r"\bping\s+me\s+(?:in\s+)?(?:dm|pm)\b",
-    r"\bmy\s+dm\s+is\s+open\b", r"\bopen\s+dm\b",
-    r"\bpersonal\s+message\s+me\b", r"\bmsg\s+me\s+(?:privately|personally)?\b",
-    r"\b(?:whatsapp|telegram)\s+(?:me|par\s+message\s+karo|pe\s+message\s+karo)\b",
-    r"\b(?:message|msg|text)\s+me\s+on\s+(?:whatsapp|telegram)\b",
-    r"\b(?:inbox|dm|pm)\s+(?:me|him|her|them)\b",
-    r"\b(?:mujhe|muze|muje)\s+(?:dm|message|msg|inbox)\s+(?:karo|kar|kijiye)\b",
-    r"\b(?:mujhe|muje)\s+personal\s+(?:message|msg)\s+(?:karo|kar)\b",
-    r"\b(?:dm|inbox|pm)\s+me\s+(?:bro|bhai|dear)?\b",
-    r"\bcontact\s+me\s+for\s+(?:details|help|info|more)\b",
-]
-
-PROMOTION_PHRASES = [
-    r"\bjoin\s+my\s+(?:group|channel|community)\b",
-    r"\bsubscribe\s+to\s+my\b", r"\bfollow\s+my\s+(?:page|account|channel)\b",
-    r"\bregister\s+(?:here|now)\b", r"\bsign\s*up\s+(?:here|now)\b",
-    r"\buse\s+my\s+(?:referral|refer|promo)\s*code\b",
-    r"\breferral\s+(?:link|code)\b", r"\baffiliate\s+link\b",
-    r"\bearn\s+money\s+(?:online|from\s+home)\b",
-    r"\bcontact\s+me\s+for\s+(?:business|investment|earning)\b",
-    r"\bvisit\s+my\s+(?:website|channel|page)\b",
-]
-
-URL_PATTERN = re.compile(
-    r"(?i)(?:https?://|www\.|t\.me/|telegram\.me/|wa\.me/|"
-    r"chat\.whatsapp\.com/|instagram\.com/|facebook\.com/|"
-    r"youtube\.com/|youtu\.be/|bit\.ly/|tinyurl\.com/|"
-    r"linktr\.ee/|cutt\.ly/)"
-)
-OBFUSCATED_URL_PATTERN = re.compile(
-    r"(?i)(?:t\s*[\.\[\(]\s*dot\s*[\]\)]?\s*me|"
-    r"www\s*[\.\[\(]\s*dot\s*[\]\)]?\s*|"
-    r"https?\s*[:：]\s*/\s*/)"
-)
-
-
-def load_moderation_data():
-    try:
-        if MODERATION_FILE.exists():
-            with MODERATION_FILE.open("r", encoding="utf-8") as file:
-                data = json.load(file)
-            if isinstance(data, dict):
-                return data
-    except Exception:
-        logger.exception("Could not load moderation warning data.")
-    return {}
-
-
-MODERATION_DATA = load_moderation_data()
-
-
-def save_moderation_data():
-    try:
-        MODERATION_FILE.parent.mkdir(parents=True, exist_ok=True)
-        temp = MODERATION_FILE.with_suffix(".tmp")
-        with temp.open("w", encoding="utf-8") as file:
-            json.dump(MODERATION_DATA, file, ensure_ascii=False, indent=2)
-        temp.replace(MODERATION_FILE)
-        return True
-    except Exception:
-        logger.exception("Could not save moderation warning data.")
-        return False
-
-
-def normalize_moderation_text(text):
-    text = (text or "").lower()
-    # Remove invisible characters and normalize common spacing tricks.
-    text = re.sub(r"[\u200b-\u200f\u2060\ufeff]", "", text)
-    text = text.replace("[dot]", ".").replace("(dot)", ".")
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
-
-
-def message_has_hidden_url(message):
-    entities = list(message.entities or []) + list(message.caption_entities or [])
-    for entity in entities:
-        entity_type = getattr(entity.type, "value", entity.type)
-        if entity_type in ("url", "text_link"):
-            return True
-    return False
-
-
-def classify_moderation_violation(message):
-    raw_text = message.text or message.caption or ""
-    text = normalize_moderation_text(raw_text)
-
-    # A clickable hidden URL is treated as promotion even if its visible text is harmless.
-    if message_has_hidden_url(message):
-        return "promotion"
-
-    # Links in message text/captions and common obfuscated link spellings.
-    if URL_PATTERN.search(text) or OBFUSCATED_URL_PATTERN.search(text):
-        return "promotion"
-
-    # Promotional invitation phrases without an explicit URL.
-    if any(re.search(pattern, text, re.IGNORECASE) for pattern in PROMOTION_PHRASES):
-        return "promotion"
-
-    # DM solicitation is a separate category and has its own strike counter.
-    if any(re.search(pattern, text, re.IGNORECASE) for pattern in DM_PATTERNS):
-        return "dm"
-
-    return None
-
-
-async def handle_anti_abuse(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    message = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
-
-    if not message or not chat or not user:
-        return
-    if chat.type not in ("group", "supergroup"):
-        return
-    if chat.id == WORKING_GROUP_ID or user.is_bot:
-        return
-    if not feature_enabled():
-        return
-    if user.id == OWNER_ID:
-        return
-    if message.sender_chat:
-        return
-
-    # Exempt all group admins/owners from moderation.
-    try:
-        member = await context.bot.get_chat_member(chat.id, user.id)
-        if member.status in ("administrator", "creator"):
-            return
-    except Exception:
-        # Fail closed: if admin status cannot be checked, do not punish.
-        logger.exception("Could not verify member status; skipping anti-abuse action.")
-        return
-
-    violation = classify_moderation_violation(message)
-    if not violation:
-        return
-
-    try:
-        await message.delete()
-    except Exception:
-        logger.exception("Could not delete violating message.")
-        # Do not increase strikes if deletion failed.
-        return
-
-    key = f"{chat.id}:{user.id}:{violation}"
-    record = MODERATION_DATA.get(key, {})
-    try:
-        strikes = int(record.get("strikes", 0)) + 1
-    except (TypeError, ValueError):
-        strikes = 1
-
-    strikes = min(strikes, 3)
-    MODERATION_DATA[key] = {
-        "strikes": strikes,
-        "username": user.username or "",
-        "first_name": user.first_name or "",
-        "updated_at": int(time.time()),
-    }
-    save_moderation_data()
-
-    warning_text = (
-        PROMOTION_WARNING_MESSAGES[strikes]
-        if violation == "promotion"
-        else DM_WARNING_MESSAGES[strikes]
-    )
-
-    # Mention the exact member whose violating message was deleted.
-    user_display_name = html.escape(user.full_name or "Group member")
-    user_mention = f'<a href="tg://user?id={user.id}">{user_display_name}</a>'
-    heading, separator, remaining_text = warning_text.partition("\n\n")
-    if separator:
-        warning_text = f"{heading}\n\n👤 {user_mention}\n\n{remaining_text}"
-    else:
-        warning_text = f"👤 {user_mention}\n\n{warning_text}"
-
-    if strikes >= 3:
-        try:
-            await context.bot.ban_chat_member(
-                chat_id=chat.id,
-                user_id=user.id,
-                revoke_messages=False
-            )
-        except Exception:
-            logger.exception("Permanent ban failed for user %s.", user.id)
-            warning_text += "\n\n⚠️ <b>Ban action failed.</b> Please check bot admin permissions."
-
-    try:
-        await context.bot.send_message(
-            chat_id=chat.id,
-            text=warning_text,
-            parse_mode=ParseMode.HTML,
-            reply_to_message_id=message.message_id,
-            allow_sending_without_reply=True
-        )
-    except Exception:
-        # Message is already deleted; still send warning without reply linkage.
-        try:
-            await context.bot.send_message(
-                chat_id=chat.id,
-                text=warning_text,
-                parse_mode=ParseMode.HTML
-            )
-        except Exception:
-            logger.exception("Could not send moderation warning.")
-
-    logger.info(
-        "Anti-abuse action: type=%s strikes=%s chat=%s user=%s",
-        violation, strikes, chat.id, user.id
-    )
-
-
-# ==================================================
-# 18. AUTOMATIC 98PAY PROMOTION (EVERY 5 MINUTES)
-# ==================================================
-
-PROMO_MESSAGE = (
-    "🟢 <b>DOWNLOAD 98PAY</b>\n\n"
-    "Looking for 98Pay? Get started using the link below.\n\n"
-    "👇 <b>Tap the button to visit the 98Pay page.</b>\n\n"
-    "🟢 <b>98Pay Support Team</b>"
-)
-
-PROMO_KEYBOARD = InlineKeyboardMarkup([
-    [InlineKeyboardButton("📲 DOWNLOAD 98PAY", url=PROMO_URL)]
-])
-
-
-async def set_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Owner runs /setpromo inside the group where promotions should appear."""
-    message = update.effective_message
-    chat = update.effective_chat
-    user = update.effective_user
-
-    if not user or user.id != OWNER_ID:
-        return
-    if not chat or chat.type not in ("group", "supergroup"):
-        if message:
-            await message.reply_text("Please run /setpromo inside the target group.")
-        return
-    if chat.id == WORKING_GROUP_ID:
-        await message.reply_text("Please run /setpromo in the main members group, not the staff Working Group.")
-        return
-
-    SETTINGS["promo_chat_id"] = chat.id
-    if save_settings():
-        await message.reply_text(
-            "✅ <b>98Pay promotion is configured for this group.</b>\n\n"
-            "Sheru-King will post the DOWNLOAD 98PAY message every 5 minutes.",
-            parse_mode=ParseMode.HTML
-        )
-    else:
-        await message.reply_text("⚠️ Could not save the target group. Please check Render logs.")
-
-
-async def stop_promo_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not update.effective_user or update.effective_user.id != OWNER_ID:
-        return
-    SETTINGS["promo_chat_id"] = None
-    if save_settings():
-        await update.effective_message.reply_text("🛑 Automatic 98Pay promotions have been stopped.")
-    else:
-        await update.effective_message.reply_text("⚠️ Could not save the setting. Please check Render logs.")
-
-
-async def automatic_promo_loop(application: Application):
-    """Send one promotional post every 300 seconds while the master switch is ON."""
-    while True:
-        await asyncio.sleep(PROMO_INTERVAL_SECONDS)
-        target_chat_id = SETTINGS.get("promo_chat_id")
-        if not SETTINGS.get("master", True) or not target_chat_id:
-            continue
-        try:
-            await application.bot.send_message(
-                chat_id=target_chat_id,
-                text=PROMO_MESSAGE,
-                parse_mode=ParseMode.HTML,
-                reply_markup=PROMO_KEYBOARD,
-                disable_web_page_preview=True
-            )
-            logger.info("Scheduled 98Pay promotion sent to group %s.", target_chat_id)
-        except Exception:
-            logger.exception("Scheduled 98Pay promotion failed for group %s.", target_chat_id)
-
-
-async def start_background_promo(application: Application):
-    application.create_task(
-        automatic_promo_loop(application),
-        name="automatic-98pay-promotion"
-    )
-
-
-# ==================================================
-# 19. CHAT / GROUP ID LOOKUP
-# ==================================================
-
-async def get_group_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show the current chat ID so the owner can configure group features."""
-    chat = update.effective_chat
-    message = update.effective_message
-    user = update.effective_user
-    if not chat or not message:
-        return
-
-    chat_name = html.escape(chat.title or chat.full_name or "Private Chat")
-    chat_type = html.escape(str(chat.type).upper())
-    lines = [
-        "🆔 <b>CHAT / GROUP INFORMATION</b>",
-        "",
-        f"<b>Name:</b> {chat_name}",
-        f"<b>Type:</b> {chat_type}",
-        f"<b>Group ID:</b> <code>{chat.id}</code>",
-    ]
-    if user:
-        user_name = html.escape(user.full_name or "User")
-        lines.extend(["", f"<b>Your name:</b> {user_name}", f"<b>Your Telegram ID:</b> <code>{user.id}</code>"])
-    lines.extend(["", "📋 Tap and hold the ID to copy it."])
-
-    await message.reply_text(
-        "\n".join(lines),
-        parse_mode=ParseMode.HTML,
-        reply_to_message_id=message.message_id,
-        allow_sending_without_reply=True
-    )
-
-
-# ==================================================
-# 20. BOT START
+# 17. BOT START
 # ==================================================
 
 def main():
@@ -1530,31 +937,11 @@ def main():
         logger.warning("OCR_API_KEY is missing. OCR screenshot processing will not work.")
 
     start_health_server()
-    app = Application.builder().token(BOT_TOKEN).post_init(start_background_promo).build()
+    app = Application.builder().token(BOT_TOKEN).build()
 
-    # Moderation runs before normal handlers; edits are also checked.
-    app.add_handler(
-        MessageHandler(
-            (filters.TEXT | filters.PHOTO | filters.VIDEO | filters.Document.ALL | filters.ANIMATION)
-            & ~filters.COMMAND,
-            handle_anti_abuse
-        ),
-        group=-1
-    )
-    app.add_handler(
-        MessageHandler(
-            (filters.UpdateType.EDITED_MESSAGE | filters.UpdateType.EDITED_CHANNEL_POST),
-            handle_anti_abuse
-        ),
-        group=-1
-    )
-
-    app.add_handler(CommandHandler(["getid", "id"], get_group_id), group=0)
-    app.add_handler(CommandHandler("setpromo", set_promo_group), group=0)
-    app.add_handler(CommandHandler("stoppromo", stop_promo_group), group=0)
     app.add_handler(CommandHandler("control", control_command), group=0)
     app.add_handler(
-        CallbackQueryHandler(control_callback, pattern=r"^toggle:master$"),
+        CallbackQueryHandler(control_callback, pattern=r"^toggle:(master|target_group)$"),
         group=0
     )
 
@@ -1580,7 +967,7 @@ def main():
         group=3
     )
 
-    logger.info("SHERU-KING started. MASTER=%s PROMO_GROUP=%s", SETTINGS["master"], SETTINGS.get("promo_chat_id"))
+    logger.info("SHERU-KING started. MASTER=%s", SETTINGS["master"])
     # Discard old queued Telegram updates after every restart.
     app.run_polling(drop_pending_updates=True)
 
