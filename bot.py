@@ -108,9 +108,9 @@ def control_keyboard():
         else "🔴 ALL GROUPS: OFF  •  TURN ON"
     )
     target_text = (
-        "🟢 THIS GROUP: ON  •  TURN OFF"
+        "🟢 MAIN GROUP (10K+): ON  •  TURN OFF"
         if SETTINGS.get("target_group", True)
-        else "🔴 THIS GROUP: OFF  •  TURN ON"
+        else "🔴 MAIN GROUP (10K+): OFF  •  TURN ON"
     )
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(master_text, callback_data="toggle:master")],
@@ -131,7 +131,7 @@ def status_text():
         f"<b>ALL GROUPS:</b> {master_state}",
         "<b>ALL-GROUP CONTROL:</b> One-tap ON / OFF",
         "",
-        f"<b>GROUP -1003988495633:</b> {group_state}",
+        f"<b>MAIN GROUP (10K+):</b> {group_state}",
         "<b>GROUP CONTROL:</b> Independent ON / OFF",
         "",
         "Turning this group OFF will not affect other groups.",
@@ -167,9 +167,9 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data == "toggle:target_group":
         SETTINGS["target_group"] = not SETTINGS.get("target_group", True)
         popup = (
-            "🟢 Group -1003988495633 is ON. Other groups are unchanged."
+            "🟢 MAIN GROUP (10K+) is ON. Other groups are unchanged."
             if SETTINGS["target_group"]
-            else "🔴 Group -1003988495633 is OFF. Other groups are unchanged."
+            else "🔴 MAIN GROUP (10K+) is OFF. Other groups are unchanged."
         )
     else:
         await query.answer("Unknown control.", show_alert=True)
