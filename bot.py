@@ -1486,7 +1486,41 @@ async def start_background_promo(application: Application):
 
 
 # ==================================================
-# 19. BOT START
+# 19. CHAT / GROUP ID LOOKUP
+# ==================================================
+
+async def get_group_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show the current chat ID so the owner can configure group features."""
+    chat = update.effective_chat
+    message = update.effective_message
+    user = update.effective_user
+    if not chat or not message:
+        return
+
+    chat_name = html.escape(chat.title or chat.full_name or "Private Chat")
+    chat_type = html.escape(str(chat.type).upper())
+    lines = [
+        "🆔 <b>CHAT / GROUP INFORMATION</b>",
+        "",
+        f"<b>Name:</b> {chat_name}",
+        f"<b>Type:</b> {chat_type}",
+        f"<b>Group ID:</b> <code>{chat.id}</code>",
+    ]
+    if user:
+        user_name = html.escape(user.full_name or "User")
+        lines.extend(["", f"<b>Your name:</b> {user_name}", f"<b>Your Telegram ID:</b> <code>{user.id}</code>"])
+    lines.extend(["", "📋 Tap and hold the ID to copy it."])
+
+    await message.reply_text(
+        "\n".join(lines),
+        parse_mode=ParseMode.HTML,
+        reply_to_message_id=message.message_id,
+        allow_sending_without_reply=True
+    )
+
+
+# ==================================================
+# 20. BOT START
 # ==================================================
 
 def main():
@@ -1515,6 +1549,7 @@ def main():
         group=-1
     )
 
+    app.add_handler(CommandHandler(["getid", "id"], get_group_id), group=0)
     app.add_handler(CommandHandler("setpromo", set_promo_group), group=0)
     app.add_handler(CommandHandler("stoppromo", stop_promo_group), group=0)
     app.add_handler(CommandHandler("control", control_command), group=0)
