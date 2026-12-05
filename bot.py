@@ -30,15 +30,18 @@ from telegram.ext import (
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 OCR_API_KEY = os.getenv("OCR_API_KEY")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 PORT = int(os.getenv("PORT", "10000"))
 
 OWNER_ID = 8879359473
+TESTING_GROUP_ID = -1005708697345
+TARGET_GROUP_ID = -1003988495633
 WORKING_GROUP_ID = -1003745385592
-TARGET_GROUP_ID = -1003988495633  # Group-specific ON/OFF control
 OCR_API_URL = "https://api.ocr.space/parse/image"
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE", "bot_settings.json"))
 
-DEFAULT_SETTINGS = {"master": True, "target_group": True}
+DEFAULT_SETTINGS = {"master": True}
 
 logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -57,11 +60,8 @@ def load_settings():
         if SETTINGS_FILE.exists():
             with SETTINGS_FILE.open("r", encoding="utf-8") as file:
                 saved = json.load(file)
-            if isinstance(saved, dict):
-                if isinstance(saved.get("master"), bool):
-                    settings["master"] = saved["master"]
-                if isinstance(saved.get("target_group"), bool):
-                    settings["target_group"] = saved["target_group"]
+            if isinstance(saved, dict) and isinstance(saved.get("master"), bool):
+                settings["master"] = saved["master"]
     except Exception:
         logger.exception("Could not load settings; using default settings.")
     return settings
@@ -83,13 +83,8 @@ def save_settings():
         return False
 
 
-def feature_enabled(chat_id=None):
-    """Master switch applies globally; target-group switch applies only to its group."""
-    if not SETTINGS.get("master", True):
-        return False
-    if chat_id == TARGET_GROUP_ID and not SETTINGS.get("target_group", True):
-        return False
-    return True
+def feature_enabled(name=None):
+    return SETTINGS.get("master", True)
 
 
 # ==================================================
@@ -102,25 +97,22 @@ def is_owner(update):
 
 
 def control_keyboard():
-    master_text = (
-        "🟢 ALL GROUPS: ON  •  TURN OFF"
-        if SETTINGS["master"]
-        else "🔴 ALL GROUPS: OFF  •  TURN ON"
-    )
-    target_text = (
-        "🟢 MAIN GROUP (10K+): ON  •  TURN OFF"
-        if SETTINGS.get("target_group", True)
-        else "🔴 MAIN GROUP (10K+): OFF  •  TURN ON"
-    )
+    if SETTINGS["master"]:
+        text = "🟢 BOT ONLINE  •  TAP TO TURN OFF"
+    else:
+        text = "🔴 BOT OFFLINE  •  TAP TO TURN ON"
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(master_text, callback_data="toggle:master")],
-        [InlineKeyboardButton(target_text, callback_data="toggle:target_group")],
+        [InlineKeyboardButton(text, callback_data="toggle:master")]
     ])
 
 
 def status_text():
-    master_state = "🟢 ONLINE" if SETTINGS["master"] else "🔴 PAUSED"
-    group_state = "🟢 ONLINE" if SETTINGS.get("target_group", True) else "🔴 PAUSED"
+    if SETTINGS["master"]:
+        state = "🟢 <b>ALL SYSTEMS ONLINE</b>"
+        instruction = "Tap below to pause the complete bot."
+    else:
+        state = "🔴 <b>BOT IS PAUSED</b>"
+        instruction = "Tap below to activate all bot features."
     return "\n".join([
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
         "👑 <b>SHERU-KING</b>",
@@ -128,14 +120,10 @@ def status_text():
         "<i>98Pay • Owner Access</i>",
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
         "",
-        f"<b>ALL GROUPS:</b> {master_state}",
-        "<b>ALL-GROUP CONTROL:</b> One-tap ON / OFF",
+        f"<b>SYSTEM STATUS:</b> {state}",
+        "<b>CONTROL:</b> One-tap ON / OFF",
         "",
-        f"<b>MAIN GROUP (10K+):</b> {group_state}",
-        "<b>GROUP CONTROL:</b> Independent ON / OFF",
-        "",
-        "Turning this group OFF will not affect other groups.",
-        "Turning ALL GROUPS OFF pauses every group.",
+        f"<i>{instruction}</i>",
         "<b>━━━━━━━━━━━━━━━━━━━━</b>",
     ])
 
@@ -157,25 +145,18 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not query.from_user or query.from_user.id != OWNER_ID:
         await query.answer("⛔ Owner access only.", show_alert=True)
         return
-    if query.data == "toggle:master":
-        SETTINGS["master"] = not SETTINGS["master"]
-        popup = (
-            "🟢 ALL GROUPS ACTIVATED."
-            if SETTINGS["master"]
-            else "🔴 ALL GROUPS PAUSED."
-        )
-    elif query.data == "toggle:target_group":
-        SETTINGS["target_group"] = not SETTINGS.get("target_group", True)
-        popup = (
-            "🟢 MAIN GROUP (10K+) is ON. Other groups are unchanged."
-            if SETTINGS["target_group"]
-            else "🔴 MAIN GROUP (10K+) is OFF. Other groups are unchanged."
-        )
-    else:
+    if query.data != "toggle:master":
         await query.answer("Unknown control.", show_alert=True)
         return
 
+    SETTINGS["master"] = not SETTINGS["master"]
     saved = save_settings()
+
+    popup = (
+        "🟢 SHERU-KING ACTIVATED\nAll bot features are ON."
+        if SETTINGS["master"]
+        else "🔴 SHERU-KING PAUSED\nAll automatic bot features are OFF."
+    )
     if not saved:
         popup += "\nWarning: setting could not be saved."
 
@@ -188,40 +169,6 @@ async def control_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     except Exception:
         logger.exception("Could not refresh control panel message.")
-
-
-# ==================================================
-# GROUP ID LOOKUP (works even when bot features are paused)
-# ==================================================
-
-async def get_id_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat = update.effective_chat
-    message = update.effective_message
-    if chat is None or message is None:
-        return
-
-    chat_title = html.escape(chat.title or "Private Chat")
-    chat_type = html.escape(str(chat.type).upper())
-    response = (
-        "🆔 <b>CHAT ID FOUND</b>\n\n"
-        f"<b>Name:</b> {chat_title}\n"
-        f"<b>Type:</b> {chat_type}\n"
-        f"<b>ID:</b> <code>{chat.id}</code>\n\n"
-        "Copy the ID above. For a group ID, run /getid inside that group."
-    )
-    try:
-        await message.reply_text(response, parse_mode=ParseMode.HTML)
-        logger.info("GETID used in chat %s (%s).", chat.id, chat.type)
-    except Exception:
-        logger.exception("Could not send chat ID response.")
-
-
-async def get_id_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    message = update.effective_message
-    if not message or not message.text:
-        return
-    if message.text.strip().lower() in {"get id", "group id", "/id"}:
-        await get_id_command(update, context)
 
 
 # ==================================================
@@ -662,7 +609,98 @@ PENDING_FAILURES = load_pending_failures()
 
 
 # ==================================================
-# 14. FAILURE + BUY RECORD SCREENSHOT HANDLER
+# 14. TESTING-GROUP USDT AI ASSISTANT (ISOLATED)
+# ==================================================
+
+AI_USER_CONTEXT = {}
+AI_MAX_HISTORY = 12
+
+USDT_ASSISTANT_PROMPT = """You are Sheru-King, a patient 98Pay USDT tutorial assistant.
+Reply in simple, clear English. Understand Hinglish, Hindi, English, typos and short forms.
+Only answer questions related to Binance, USDT, 98Pay buy/deposit/sell, transaction screenshots, fees, networks and safety. If unrelated, politely say you only help with Binance/98Pay USDT.
+Use the supplied tutorial facts only where relevant:
+1) Binance P2P INR buy: Binance > Add Funds > P2P > INR; choose an available payment method (Lightning UPI/UPI only if shown); compare sellers and check total/fees. Price suggestions such as avoiding above ₹105 are user-provided and market-dependent, never guarantee a rate. Place order, pay the exact amount using the seller's listed method, save full payment proof, then mark paid only after actually paying. Wait for seller to release USDT.
+2) 98Pay deposit: 98Pay > Order > USDT; minimum was described as 10 USDT but may change. Check the currently displayed supported network, enter amount, confirm and copy deposit address. Binance Assets > Send > USDT. The network on Binance MUST exactly match the 98Pay deposit network. Wrong network/address can permanently lose funds.
+3) Amount rule: make Binance's final displayed Receiving Amount exactly equal to the 98Pay deposit amount. Add only the currently displayed Binance fee to the send amount; never assume fee is always 0.01 USDT. Example: if fee is 0.01 and desired receiving amount is 21, enter 21.01 only if Binance confirms receiving 21. If mismatch, STOP and correct it before sending.
+4) After sending, save TXID and check 98Pay deposit status. Do not claim transaction is successful from a screenshot alone.
+Never ask for OTP, password, seed phrase, private key or remote access. Warn against fake support, suspicious links and wallet-address changes. Never invent transaction status, fee, supported network, exchange screen or confirmation. If unclear, ask for a clear screenshot or exact details and recommend admin verification.
+For screenshots, describe what is visibly readable and guide only the next safe step. If amount, address, network or status cannot be confidently read, say so. Do not tell users to proceed when details mismatch.
+Keep replies concise, friendly and step-by-step. Do not give investment or price guarantees."""
+
+
+def is_testing_group(update):
+    chat = update.effective_chat
+    return bool(chat and chat.id == TESTING_GROUP_ID)
+
+
+def openai_chat(messages, image_data_url=None):
+    if not OPENAI_API_KEY:
+        raise RuntimeError("OPENAI_API_KEY is missing.")
+    user_content = messages[-1]["content"]
+    if image_data_url:
+        messages = messages[:-1] + [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": str(user_content)},
+                {"type": "image_url", "image_url": {"url": image_data_url}}
+            ]
+        }]
+    response = requests.post(
+        "https://api.openai.com/v1/chat/completions",
+        headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+        json={"model": OPENAI_MODEL, "messages": messages, "temperature": 0.3, "max_tokens": 450},
+        timeout=45
+    )
+    response.raise_for_status()
+    data = response.json()
+    return data["choices"][0]["message"]["content"].strip()
+
+
+async def ask_usdt_ai(update, context, prompt, image_bytes=None):
+    user = update.effective_user
+    if not user:
+        return
+    key = f"{update.effective_chat.id}:{user.id}"
+    history = AI_USER_CONTEXT.setdefault(key, [])
+    messages = [{"role": "system", "content": USDT_ASSISTANT_PROMPT}] + history[-AI_MAX_HISTORY:]
+    messages.append({"role": "user", "content": prompt[:5000] or "Please explain this screenshot and guide my next safe step."})
+    image_url = None
+    if image_bytes:
+        import base64
+        image_url = "data:image/jpeg;base64," + base64.b64encode(image_bytes).decode("ascii")
+    try:
+        answer = await asyncio.to_thread(openai_chat, messages, image_url)
+        history.extend([{"role": "user", "content": prompt[:5000]}, {"role": "assistant", "content": answer}])
+        AI_USER_CONTEXT[key] = history[-AI_MAX_HISTORY:]
+        await update.effective_message.reply_text(answer)
+    except Exception:
+        logger.exception("Testing-group USDT AI request failed.")
+        await update.effective_message.reply_text(
+            "I couldn't process that right now. Please try again shortly or share a clearer screenshot. "
+            "For any transaction, do not proceed until the amount, address and network are verified."
+        )
+
+
+async def handle_testing_ai_text(update, context):
+    message = update.effective_message
+    if not message or not is_testing_group(update) or not feature_enabled():
+        return
+    if update.effective_user and update.effective_user.is_bot:
+        return
+    text_in = (message.text or "").strip()
+    if not text_in or text_in.startswith("/"):
+        return
+    # Process direct messages, replies, and mentions in the dedicated test group.
+    reply_context = ""
+    if message.reply_to_message:
+        replied = message.reply_to_message.text or message.reply_to_message.caption or ""
+        if replied:
+            reply_context = "\nContext of replied message: " + replied[:1500]
+    await ask_usdt_ai(update, context, text_in + reply_context)
+
+
+# ==================================================
+# 15. FAILURE + BUY RECORD SCREENSHOT HANDLER
 # ==================================================
 
 async def handle_failure_screenshot(update, context):
@@ -676,8 +714,8 @@ async def handle_failure_screenshot(update, context):
         return
     if chat.type not in ("group", "supergroup"):
         return
-    if not feature_enabled(chat.id):
-        logger.info("Screenshot ignored because bot is OFF for this group or globally.")
+    if not feature_enabled():
+        logger.info("Screenshot ignored because MASTER BOT is OFF.")
         return
     if user and user.is_bot:
         return
@@ -729,6 +767,17 @@ async def handle_failure_screenshot(update, context):
     combined_text = caption_text + "\n" + ocr_text
     is_buy_record = bool(re.search(r"buy\s*record", ocr_text, re.IGNORECASE))
 
+    # In the dedicated test group, let the AI explain non-failure Binance/USDT screenshots.
+    # Failure screenshots continue through the strict TXID + Order ID workflow below.
+    if chat.id == TESTING_GROUP_ID and not re.search(r"\b(failure|failed|fail)\b", combined_text, re.IGNORECASE):
+        await ask_usdt_ai(
+            update, context,
+            "The user shared a Binance/98Pay screenshot. OCR text:\n" + ocr_text[:4500] +
+            "\nCaption: " + caption_text,
+            image_bytes=image_bytes
+        )
+        return
+
     if is_buy_record:
         logger.info("BUY RECORD screenshot detected.")
         try:
@@ -753,53 +802,69 @@ async def handle_failure_screenshot(update, context):
             return
         amount = extract_amount(ocr_text)
 
-    # Both identifiers are mandatory for EVERY FAILURE screenshot,
-    # including Buy Record FAILURE screenshots.
-    uid, order_number = extract_identifiers(combined_text)
-    has_uid = uid != "Not Found"
-    has_order = order_number != "Not Found"
-
+    # Testing Group: Binance TXID (0x + 64 hex) and 98Pay Order ID are mandatory.
+    is_test_case = chat.id == TESTING_GROUP_ID
+    txid = "Not Found"
+    if is_test_case:
+        txid_match = re.search(r"(?<![A-Fa-f0-9])0x[a-fA-F0-9]{64}(?![A-Fa-f0-9])", combined_text)
+        txid = txid_match.group(0) if txid_match else "Not Found"
+        uid = "Not Required"
+        order_number = ", ".join(
+            value for value in ORDER_PATTERN.findall(combined_text)
+            if valid_identifier(value)
+        ) or "Not Found"
+        has_uid = txid != "Not Found"
+        has_order = order_number != "Not Found"
+    else:
+        # All existing groups retain the original UID + Order Number rules.
+        uid, order_number = extract_identifiers(combined_text)
+        has_uid = uid != "Not Found"
+        has_order = order_number != "Not Found"
     if not has_uid and not has_order:
         await message.reply_text(
             "🚨 INCOMPLETE FAILURE DETAILS\n\n"
-            "🆔 UID: Not detected\n"
-            "📦 ORDER NUMBER: Not detected\n\n"
-            "⚠️ Both UID (8 characters) and Order Number (24 characters) are mandatory. "
-            "Please resend the FAILURE screenshot with both details clearly visible."
+            + ("🔗 BINANCE TXID: Not detected\n" if is_test_case else "🆔 UID: Not detected\n")
+            + "📦 ORDER NUMBER: Not detected\n\n"
+            + ("⚠️ Both Binance TXID (0x + 64 hex characters) and 98Pay Order ID (24 characters) are mandatory. " if is_test_case else "⚠️ Both UID (8 characters) and Order Number (24 characters) are mandatory. ")
+            + "Please resend the FAILURE screenshot with both details clearly visible."
         )
         return
     if has_uid and not has_order:
         await message.reply_text(
-            "⚠️ MISSING ORDER NUMBER\n\n"
-            f"🆔 UID: {html.escape(uid)}\n"
-            "📦 ORDER NUMBER: Not detected\n\n"
-            "Please resend the FAILURE screenshot with the complete 24-character Order Number clearly visible."
+            ("⚠️ MISSING 98PAY ORDER NUMBER\n\n" if is_test_case else "⚠️ MISSING ORDER NUMBER\n\n")
+            + (f"🔗 BINANCE TXID: {html.escape(txid)}\n" if is_test_case else f"🆔 UID: {html.escape(uid)}\n")
+            + "📦 ORDER NUMBER: Not detected\n\n"
+            + "Please resend the FAILURE screenshot with the complete 24-character Order Number clearly visible."
         , parse_mode=ParseMode.HTML)
         return
     if has_order and not has_uid:
         await message.reply_text(
-            "⚠️ MISSING 98PAY UID\n\n"
-            "🆔 UID: Not detected\n"
-            f"📦 ORDER NUMBER: {html.escape(order_number)}\n\n"
-            "Please resend the FAILURE screenshot with your complete 8-character 98Pay UID clearly visible."
+            ("⚠️ MISSING BINANCE TXID\n\n" if is_test_case else "⚠️ MISSING 98PAY UID\n\n")
+            + ("🔗 BINANCE TXID: Not detected\n" if is_test_case else "🆔 UID: Not detected\n")
+            + f"📦 ORDER NUMBER: {html.escape(order_number)}\n\n"
+            + ("Please resend the FAILURE screenshot showing the full Binance TXID (0x + 64 hexadecimal characters)." if is_test_case else "Please resend the FAILURE screenshot with your complete 8-character 98Pay UID clearly visible.")
         , parse_mode=ParseMode.HTML)
         return
 
     if amount is None:
         await message.reply_text(
             "⚠️ AMOUNT NOT CLEARLY VISIBLE\n\n"
-            f"🆔 UID: {html.escape(uid)}\n"
-            f"📦 ORDER NUMBER: {html.escape(order_number)}\n"
-            "💰 AMOUNT: Could not detect\n\n"
-            "Please resend a clear, uncropped FAILURE screenshot showing the transaction amount."
+            + (f"🔗 BINANCE TXID: {html.escape(txid)}\n" if is_test_case else f"🆔 UID: {html.escape(uid)}\n")
+            + f"📦 ORDER NUMBER: {html.escape(order_number)}\n"
+            + "💰 AMOUNT: Could not detect\n\n"
+            + "Please resend a clear, uncropped FAILURE screenshot showing the transaction amount."
         , parse_mode=ParseMode.HTML)
         return
 
+    identifier_caption = (
+        f"🔗 <b>BINANCE TXID:</b> <code>{html.escape(txid)}</code>\n"
+        if is_test_case else f"🆔 <b>UID:</b> <code>{html.escape(uid)}</code>\n"
+    )
     forward_caption = (
         "🚨 <b>PLEASE URGENTLY CHECK THIS</b>\n\n"
-        f"🆔 <b>UID:</b> <code>{html.escape(uid)}</code>\n"
-        f"📦 <b>ORDER NUMBER:</b> <code>{html.escape(order_number)}</code>\n"
-        "❌ <b>STATUS:</b> FAILURE\n"
+        + identifier_caption
+        + f"📦 <b>ORDER NUMBER:</b> <code>{html.escape(order_number)}</code>\n"
+        + "❌ <b>STATUS:</b> FAILURE\n"
         f"💰 <b>AMOUNT:</b> ₹{html.escape(amount)}\n\n"
         "━━━━━━━━━\n"
         "🟢 <b>98Pay Support Team</b>"
@@ -817,6 +882,8 @@ async def handle_failure_screenshot(update, context):
             "source_user_id": user.id,
             "source_message_id": message.message_id,
             "uid": uid,
+            "txid": txid,
+            "is_test_case": is_test_case,
             "order_number": order_number,
             "amount": amount,
         }
@@ -834,12 +901,12 @@ async def handle_failure_screenshot(update, context):
 
     acknowledgement = (
         "✅ FAILURE SCREENSHOT RECEIVED\n\n"
-        f"🆔 UID: {uid}\n"
-        f"📦 ORDER NUMBER: {order_number}\n"
-        f"💰 AMOUNT: ₹{amount}\n"
-        "❌ STATUS: FAILURE\n\n"
-        "Your details have been received and forwarded to our technical team for verification. "
-        "Please allow 1–2 hours for an update."
+        + (f"🔗 BINANCE TXID: {txid}\n" if is_test_case else f"🆔 UID: {uid}\n")
+        + f"📦 ORDER NUMBER: {order_number}\n"
+        + f"💰 AMOUNT: ₹{amount}\n"
+        + "❌ STATUS: FAILURE\n\n"
+        + "Your details have been received and forwarded to our technical team for verification. "
+        + "Please allow 1–2 hours for an update."
     )
     try:
         await message.reply_text(acknowledgement)
@@ -859,7 +926,7 @@ async def handle_staff_reply(update, context):
         return
     if chat.id != WORKING_GROUP_ID:
         return
-    if not feature_enabled(chat.id):
+    if not feature_enabled():
         return
     if update.effective_user and update.effective_user.is_bot:
         return
@@ -882,15 +949,15 @@ async def handle_staff_reply(update, context):
     mention = f'<a href="tg://user?id={user_id}">User</a>'
     result_message = (
         "🚨 FAILURE PAYMENT UPDATE\n\n"
-        f"🆔 UID: {html.escape(str(case['uid']))}\n"
-        f"📦 ORDER NUMBER: {html.escape(str(case['order_number']))}\n"
-        f"💰 AMOUNT: ₹{html.escape(str(case['amount']))}\n"
-        "❌ STATUS: FAILURE\n\n"
-        "💬 TECH TEAM REPLY:\n"
-        f"{html.escape(tech_reply)}\n\n"
-        "━━━━━━━━━━━━━━\n"
-        "🟢 98Pay Support Team\n\n"
-        f"👤 ORIGINAL USER: {mention}"
+        + (f"🔗 BINANCE TXID: {html.escape(str(case.get('txid', 'Not Required')))}\n" if case.get("is_test_case") else f"🆔 UID: {html.escape(str(case['uid']))}\n")
+        + f"📦 ORDER NUMBER: {html.escape(str(case['order_number']))}\n"
+        + f"💰 AMOUNT: ₹{html.escape(str(case['amount']))}\n"
+        + "❌ STATUS: FAILURE\n\n"
+        + "💬 TECH TEAM REPLY:\n"
+        + f"{html.escape(tech_reply)}\n\n"
+        + "━━━━━━━━━━━━━━\n"
+        + "🟢 98Pay Support Team\n\n"
+        + f"👤 ORIGINAL USER: {mention}"
     )
 
     try:
@@ -925,7 +992,15 @@ async def handle_message(update, context):
         return
     if chat.id == WORKING_GROUP_ID:
         return
-    if not feature_enabled(chat.id):
+    if not feature_enabled():
+        return
+
+    # Dedicated USDT AI is active only in the temporary Testing Group.
+    if chat.id == TESTING_GROUP_ID:
+        if message_obj.photo:
+            return  # OCR screenshot handler above owns photos in this group.
+        if message_obj.text and not message_obj.text.startswith("/"):
+            await handle_testing_ai_text(update, context)
         return
 
     # Photo captions are handled here for SELL/WITHDRAW/PAYING.
@@ -961,7 +1036,37 @@ async def handle_message(update, context):
 
 
 # ==================================================
-# 17. BOT START
+# 17. TEST GROUP HELP COMMANDS
+# ==================================================
+
+async def usdt_help_command(update, context):
+    if not is_testing_group(update):
+        return
+    await update.effective_message.reply_text(
+        "🐾 SHERU-KING USDT ASSISTANT\n\n"
+        "Ask me about Binance P2P buy, 98Pay USDT deposit, network, fees, TXID, pending/failure screenshots or selling.\n\n"
+        "Commands: /start /help /buy /deposit /sell /network /fee /practice\n"
+        "Never share OTP, password, seed phrase or private key."
+    )
+
+
+async def usdt_topic_command(update, context):
+    if not is_testing_group(update):
+        return
+    topic = update.effective_message.text.split()[0].replace("/", "")
+    prompts = {
+        "buy": "Teach me the safe Binance P2P INR USDT buying steps.",
+        "deposit": "Teach me the safe 98Pay USDT deposit steps.",
+        "sell": "Explain how to place a USDT sell order in 98Pay and how to understand its status.",
+        "network": "Explain how to verify the same network on Binance and 98Pay before sending.",
+        "fee": "Explain how to make Binance Receiving Amount exactly match the 98Pay deposit amount using the currently displayed fee.",
+        "practice": "Start a short interactive practice quiz about safe USDT buying and depositing. Ask one question at a time."
+    }
+    await ask_usdt_ai(update, context, prompts.get(topic, "Help me with Binance and 98Pay USDT."))
+
+
+# ==================================================
+# 18. BOT START
 # ==================================================
 
 def main():
@@ -969,18 +1074,19 @@ def main():
         raise ValueError("BOT_TOKEN environment variable is missing.")
     if not OCR_API_KEY:
         logger.warning("OCR_API_KEY is missing. OCR screenshot processing will not work.")
+    if not OPENAI_API_KEY:
+        logger.warning("OPENAI_API_KEY is missing. Testing-group USDT AI will not work.")
 
     start_health_server()
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("control", control_command), group=0)
-    app.add_handler(CommandHandler(["getid", "id"], get_id_command), group=0)
+    app.add_handler(CommandHandler("start", usdt_help_command), group=0)
+    app.add_handler(CommandHandler("help", usdt_help_command), group=0)
+    for topic_command in ("buy", "deposit", "sell", "network", "fee", "practice"):
+        app.add_handler(CommandHandler(topic_command, usdt_topic_command), group=0)
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, get_id_text),
-        group=0
-    )
-    app.add_handler(
-        CallbackQueryHandler(control_callback, pattern=r"^toggle:(master|target_group)$"),
+        CallbackQueryHandler(control_callback, pattern=r"^toggle:master$"),
         group=0
     )
 
